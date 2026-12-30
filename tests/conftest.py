@@ -28,6 +28,9 @@ def offline(monkeypatch):
         "GEMINI_MODEL": "fixture",
         "APP_BASE_URL": "https://scout.example",
         "SHEET_ID": "fixture-sheet",
+        "DISPATCH_TOKEN": "fixture-only-dispatch",
+        "SCOUT_REPOSITORY": "fixture/scout",
+        "REVIEWER_CODE": "review-fixture-only",
     }.items():
         monkeypatch.setenv(key, value)
 

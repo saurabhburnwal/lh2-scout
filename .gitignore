@@ -14,6 +14,7 @@ __pycache__/
 *.py[cod]
 .coverage*
 PROOF.md
+LH2-Scout-Setup.md
 TODO.md
 AGENTS.md
 LH2-Scout-Final-Plan.md

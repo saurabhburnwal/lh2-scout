@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-import re
 import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -11,7 +10,8 @@ from datetime import UTC, datetime
 from psycopg.types.json import Jsonb
 
 from . import judge
-from .db import connect, migrate
+from .config import validate_worker
+from .db import connect
 from .discovery import canonical_domain, discover
 from .results import cells
 from .sheets import SheetError, Sheets
@@ -327,21 +327,7 @@ def run(sheets, run_id, trigger, *, discover=discover, transport=None):
 
 
 def main():
-    required = [
-        "DATABASE_URL",
-        "GOOGLE_SERVICE_ACCOUNT_JSON",
-        "GEMINI_API_KEY",
-        "TAVILY_API_KEY",
-        "GEMINI_MODEL",
-        "SHEET_ID",
-        "APP_BASE_URL",
-    ]
-    missing = [name for name in required if not os.environ.get(name)]
-    if missing:
-        raise SystemExit("Missing " + ", ".join(missing))
-    if not re.fullmatch(r"https://[a-zA-Z0-9.-]+/?", os.environ["APP_BASE_URL"]):
-        raise SystemExit("Invalid APP_BASE_URL")
-    migrate()
+    validate_worker()
     stats = run(
         Sheets.from_env(),
         os.getenv("GITHUB_RUN_ID", str(uuid.uuid4())),

@@ -5,6 +5,7 @@ import re
 import secrets
 import threading
 from collections import deque
+from contextlib import asynccontextmanager
 from pathlib import Path
 from time import monotonic
 from uuid import UUID
@@ -17,11 +18,20 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
 
+from .config import validate_web
 from .db import connect
 from .results import primary
 
 ROOT = Path(__file__).parent
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    validate_web()
+    yield
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 templates = Jinja2Templates(directory=ROOT / "templates")
 attempts = deque()
@@ -49,7 +59,7 @@ async def db_error(request, exc):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "revision": os.getenv("RENDER_GIT_COMMIT", "local")}
+    return {"status": "ok", "revision": os.getenv("SCOUT_REVISION", "local")}
 
 
 @app.get("/")
