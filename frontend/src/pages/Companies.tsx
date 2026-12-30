@@ -19,6 +19,7 @@ import type { Company } from '../types'
 
 type Controls = ReturnType<typeof useCompanies>
 interface Props {
+  sheetRows?: number
   controls: Controls
   total: number
   selected: string | null
@@ -30,10 +31,21 @@ const explanations: Record<string, string> = {
   COLLECTION_INCOMPLETE: 'More public evidence needed',
   NEEDS_IDENTITY: 'Confirm the official website',
   EVALUATING: 'Review in progress',
-  PROVIDER_ERROR: 'No decision · provider unavailable',
+  PROVIDER_ERROR: 'Provider error · no decision',
+  DEFERRED: 'Evidence saved · awaiting assessment',
+  PRE_DISPATCH: 'No request sent',
   INVALID_OUTPUT: 'No decision · response rejected',
   UNCERTAIN: 'Request outcome unknown',
   INSUFFICIENT_EVIDENCE: 'No supported dataset',
+}
+
+function missingDataset(item: Company) {
+  if (item.category === 'abstention') return 'Grounded abstention'
+  if (item.next_eligible && (item.status === 'PROVIDER_ERROR' || item.status === 'DEFERRED')) {
+    const action = item.status === 'PROVIDER_ERROR' ? 'Retry eligible' : 'Next eligible'
+    return action + ' · ' + formatTime(item.next_eligible, true)
+  }
+  return explanations[item.status] || '—'
 }
 
 function ResultsRow({
@@ -88,7 +100,7 @@ function ResultsRow({
       </td>
       <td className="dataset">
         {item.primary.dataset || (
-          <span className="text-muted">{explanations[item.status] || '—'}</span>
+          <span className="text-muted">{missingDataset(item)}</span>
         )}
       </td>
       <td className="decision">
@@ -144,7 +156,7 @@ function FilterBar({ controls: c }: { controls: Controls }) {
   )
 }
 
-export function Companies({ controls: c, total, selected, open, sheet }: Props) {
+export function Companies({ controls: c, total, selected, open, sheet, sheetRows }: Props) {
   return (
     <section className="surface company-panel" aria-labelledby="list-title">
       <div className="table-tools">
@@ -153,10 +165,11 @@ export function Companies({ controls: c, total, selected, open, sheet }: Props) 
             Companies
           </h2>
           <span className="text-[13px] text-muted">·</span>
-          <span className="text-[13px] text-muted" role="status">
+          <span className="totals text-[13px] text-muted" role="status">
             {c.filtered
               ? c.visible.length + ' of ' + plural(total, 'company', 'companies')
               : plural(c.stats.opportunities, 'opportunity', 'opportunities')}
+            {sheetRows != null && <span> · {plural(sheetRows, 'Sheet row')}</span>}
           </span>
         </div>
         <div className="inputs">
@@ -195,6 +208,24 @@ export function Companies({ controls: c, total, selected, open, sheet }: Props) 
       </div>
       <FilterBar controls={c} />
       <div className={'result-summary' + (c.filtered ? ' has-filter' : '')}>
+        {c.fit === 'Needs review' && c.issues.length > 1 && (
+          <label className="select">
+            <ListFilter size={15} aria-hidden />
+            <select
+              aria-label="Review status"
+              value={c.issue}
+              onChange={(event) => c.setIssue(event.target.value)}
+            >
+              <option value="">All review statuses</option>
+              {c.issues.map((value) => (
+                <option key={value} value={value}>
+                  {label(value)}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={14} aria-hidden />
+          </label>
+        )}
         {c.filtered && (
           <button
             className="text-accent inline-flex items-center gap-1 font-medium hover:underline"

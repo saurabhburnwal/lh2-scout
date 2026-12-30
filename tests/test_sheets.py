@@ -152,3 +152,37 @@ def test_setup_refuses_populated_workbook(sheet):
     with pytest.raises(SheetError, match="Refusing"):
         sheet.initialize()
     assert all(call.args[0] == "GET" for call in sheet.session.request.call_args_list)
+
+
+def test_partial_uuid_reread_must_not_be_a_snapshot(sheet):
+    sheet.session.request.side_effect = [
+        read_grid(["New company"]),
+        reply({"totalUpdatedCells": 1}),
+        read_grid(),
+    ]
+    with pytest.raises(SheetError):
+        sheet.read()
+
+
+def test_committed_raw_result_with_lost_ack_is_not_posted_twice(sheet):
+    row = Row(str(uuid4()), "Fixture One")
+    output = ["COMPLETE", "INVESTIGATE", "LOW", "=1+2", 1, " why ", "", "?", "url", "now"]
+    saved = cells(row)
+    calls = []
+
+    def api(method, url, **kwargs):
+        calls.append(method)
+        if method == "GET":
+            return read_grid(saved)
+        saved[3:13] = kwargs["json"]["data"][0]["values"][0]
+        raise Timeout
+
+    sheet.session.request.side_effect = api
+    with pytest.raises(SheetError):
+        sheet.write(row, output)
+    assert sheet.write(row, output)
+    assert calls == ["GET", "POST", "GET"]
+    saved[8] = "why"
+    with pytest.raises(SheetError):
+        sheet.write(row, output)
+    assert calls[-2:] == ["GET", "POST"]

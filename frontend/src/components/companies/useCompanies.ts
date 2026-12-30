@@ -44,6 +44,7 @@ export function useCompanies(data: Company[]) {
   const [query, setQuery] = useState('')
   const [fit, setFit] = useState<Filter>('All')
   const [confidence, setConfidence] = useState('')
+  const [issue, setIssue] = useState('')
   const [order, setOrder] = useState<{ key: Heading; asc: boolean }>({
     key: 'Opportunities',
     asc: false,
@@ -65,6 +66,7 @@ export function useCompanies(data: Company[]) {
       .filter(
         (row) =>
           (fit === 'All' || category(row) === fit) &&
+          (fit !== 'Needs review' || !issue || row.status === issue) &&
           (!confidence || confidence === row.primary.confidence) &&
           [row.company, row.domain, row.primary.dataset].some((field) =>
             field.toLocaleLowerCase().includes(text),
@@ -78,7 +80,7 @@ export function useCompanies(data: Company[]) {
         }
         return compare(a, b, order.key) * (order.asc ? 1 : -1)
       })
-  }, [data, order, query, fit, confidence])
+  }, [data, order, query, fit, confidence, issue])
 
   function sort(key: Heading) {
     setOrder((prev) => ({
@@ -90,12 +92,16 @@ export function useCompanies(data: Company[]) {
     setQuery('')
     setFit('All')
     setConfidence('')
+    setIssue('')
   }
   return {
     query,
     setQuery,
     fit,
-    setFit,
+    setFit: (value: Filter) => { setIssue(''); setFit(value) },
+    issue,
+    setIssue,
+    issues: Array.from(new Set(data.filter(row => category(row) === 'Needs review').map(row => row.status))),
     confidence,
     setConfidence,
     order,

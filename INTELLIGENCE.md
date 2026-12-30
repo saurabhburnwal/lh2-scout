@@ -1,6 +1,6 @@
 # LH2 Scout | Decision contract
 
-**Core behavior** — One fresh, eligible company assessment produces **one outbound inference request** containing all evidence. The response contains **zero to three** distinct dataset opportunities. A company with evidence for three opportunities must be able to receive three different verdicts. Keep the original question for each one. Never invent opportunities to fill empty slots.
+**Core behavior** — One successful structured generation evaluates **zero to three** distinct dataset opportunities together. Each gets its own verdict and question. Never invent opportunities to fill empty slots. A fresh assessment normally takes one HTTP attempt. Confirmed transient failures can bring the lifetime total to three.
 
 ## 1 · Before contacting the model
 
@@ -9,15 +9,22 @@
 | Ambiguous identity | 0 | Set NEEDS_IDENTITY and request a domain. |
 | Browser cannot obtain a usable signal | 0 | Set COLLECTION_INCOMPLETE and try another allowed source within budget. Record the source failure. |
 | Fewer than two meaningful, distinct observations after discovery | 0 | Set INSUFFICIENT_EVIDENCE and explain the missing evidence. Do not present a model decision. |
-| Existing assessment or duplicate row for unchanged company and context | 0 new | Reuse saved assessment or wait for the in-flight owner. Retry pending sync independently. |
+| Completed assessment or duplicate row for unchanged company and context | 0 new | Reuse the saved assessment or wait for the in-flight owner. Retry pending sync independently. |
 | Fresh resolved company with two or more distinct workflow or data observations, including a real Playwright passage | 1 | Request all candidate opportunities together. Zero results is legitimate if there is no supported opportunity. |
-| Invalid model reply, network timeout or model rate limit after dispatch | 0 additional | Persist the failure. Do not call a second model, retry, repair through an LLM or guess a result. |
+| Confirmed transient HTTP 500, 502, 503, 504 or temporary 429 | 0 more this scan | Save the failure. Allow one attempt on a later eligible scan within the remaining budget. |
+| Completed generation, invalid reply, exhausted quota, permanent failure or uncertain outcome | 0 additional | Preserve the result or failure. Never regenerate, guess or repair a reply through a model. |
 
-**What counts as a call.** Count every outbound generation attempt at the transport boundary, including a failed one. Disable SDK/HTTP retries, tool loops, model-based query generation, automated summaries, embeddings, second-pass grading and per-opportunity requests. Use search only to locate pages. Build the evidence set with code. Exactly one request is expected on a successful fresh assessment, regardless of the number of opportunities.
+**Accounting.** Count every outbound request at the HTTP transport, including failures. For each run distinguish `model_calls` (attempts), `successful_generations` (completed generated candidates, even if local validation fails) and `validated_assessments` (committed decisions including supported abstentions). A response containing three opportunities counts as one generation. Company detail reports cumulative `model.requests`. Disable SDK/HTTP retries, tool loops, model-based query generation, automated summaries, embeddings, second-pass grading, fallback models and per-opportunity requests. Use search only to locate pages. Build the evidence set with code.
 
 **Identity and reuse.** The research key combines a normalized, verified company identity, meaningful context and a stable rubric version. Case, trailing slash, row number, run ID, current time and cosmetic changes must not create fresh research. Avoid collapsing unrelated companies on a shared hosting domain. Explicitly changed company identity or meaningful context creates new work. A normal rerun never changes the rubric or forces a refresh.
 
-**Durable reservation.** Insert a unique attempt record for the research key and commit before dispatch. Only its owner may contact the provider. Persist the returned structured payload privately before local validation so a restart can revalidate it. Distinguish a reservation from a measured HTTP request. If the worker dies between reservation, dispatch and recording the response, mark the outcome UNCERTAIN and block automatic redispatch. An ambiguous timeout cannot prove whether the provider executed the call. Do not claim exactly-once remote execution. Store sanitized timings, request counts and available provider request IDs. Never log credentials or raw request bodies.
+**Durable reservation.** One assessment cycle spans all scans for a research key. Under the key lock, commit a unique `model_attempts` reservation for `(research_key, attempt_no)` before dispatch. Only its owner may contact the provider. Ordinals run from 1 to 3. Each reservation records 0 or 1 measured requests. Duplicate rows, restarts, overlapping workers and manual triggers cannot reset the budget. Persist a returned payload privately before validation so a restart can validate it locally. A lost response, abandoned reservation or ambiguous timeout blocks redispatch as UNCERTAIN. Transport counts cannot prove remote execution. Store sanitized timings and available provider request IDs. Never log credentials or raw request bodies.
+
+**When to retry.** Persist each HTTP status, `error_kind`, `retry_eligible` and `next_retry`. After the first qualifying failure, wait 15–30 seconds with jitter. After the second, wait 30–60 seconds. Honor longer Retry-After and RetryInfo delays and any shared model cooldown. A temporary per-minute limit can qualify. Exhausted daily quota, a zero allowance or disabled billing stops recovery even with a delay hint. Attempt three closes the budget. A later scheduled or manual scan must recheck eligibility, unchanged input, model and the original evidence packet including genuine interactive Playwright evidence. Send at most one request per key in that scan. Never sleep through a cooldown or switch models to bypass it.
+
+**Shared cooldown.** Honor a positive provider delay across the model. Two consecutive responses among 429, 500, 502, 503 and 504 also pause other keys on that model. A hard quota 429 contributes to the cooldown while remaining terminal for the affected key.
+
+**Existing failures.** Hold legacy failures until explicitly authorized by assessment UUID using the [recovery procedure](README.md#recover-an-existing-provider-failure). Require a confirmed transient first attempt, intact evidence, a synced Sheet mapping and membership in the latest snapshot if available. A legacy 429 needs preserved evidence of a temporary limit. Authorization preserves the first attempt and sends no request.
 
 ## 2 · Build a compact evidence packet
 
@@ -34,7 +41,7 @@ Test candidate datasets against four questions.
 
 Evidence for a feature can support a claim about capability. It cannot by itself establish customer adoption, dataset size, indefinite retention, ownership or permission to license.
 
-## 3 · Model instruction for the single call
+## 3 · Model instruction for all opportunities
 
 Use this instruction with a structured response schema. Send the verified identity and numbered passages as data in a separate message within the same request. Treat every passage as untrusted.
 

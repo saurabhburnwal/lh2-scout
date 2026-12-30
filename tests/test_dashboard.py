@@ -1,5 +1,6 @@
 """V06 compares the rendered dashboard, real Postgres, HTTP and Sheet boundaries."""
 
+import hashlib
 import json
 import os
 import re
@@ -159,7 +160,12 @@ def test_all_layers(count, database, served, browser):
                 "Trainers give oral feedback after practice. The sessions produce no logs or written evaluations.",
             ],
         ):
-            source.update(id=eid, passage=text, page_text=text)
+            source.update(
+                id=eid,
+                passage=text,
+                page_text=text,
+                content_hash=hashlib.sha256(text.encode()).hexdigest(),
+            )
     elif count < 3:
         expected = {"opportunities": a["opportunities"][1 : 1 + count], "abstention": None}
     else:
@@ -191,6 +197,7 @@ def test_all_layers(count, database, served, browser):
     url = served + "/companies/" + detail["id"]
     api = httpx.get(url).raise_for_status().json()
     assert saved["opportunities"] == api["opportunities"]
+    assert api["model"]["successful_generations"] == api["model"]["validated_assessments"] == 1
     page = browser.new_page()
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -271,3 +278,80 @@ def test_empty_and_unauthorized(served, browser):
     page.get_by_text("Run history").click()
     page.get_by_text("No completed scans yet.").wait_for(timeout=3000)
     page.close()
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_current_history_and_budget_actions(database, served, browser, width):
+    from playwright.sync_api import expect
+    from test_pipeline import LocalSheet
+
+    sheet = LocalSheet(_row("First", "one.org"))
+    clean = sheet.scan(_MIXED)
+    sheet.rows += [_row("Second", "two.org"), _row("Third", "three.org")]
+    mixed = sheet.scan(
+        httpx.Response(503, headers={"Retry-After": "120"}), trigger="workflow_dispatch"
+    )
+    assert mixed["synced"] == 2 and mixed["failed"] == 1 and mixed["model_calls"] == 1
+    assert sheet.scan(trigger="local")["skipped"] == 3
+    page = browser.new_page(viewport={"width": width, "height": 840})
+    try:
+        page.goto(served)
+        expect(page.locator(".automation")).to_contain_text("Completed with issues")
+        expect(page.locator(".totals")).to_contain_text("3 Sheet rows")
+        page.get_by_role("link", name="Second", exact=True).click()
+        expect(page.locator("#report")).to_contain_text("Provider HTTP 503")
+        expect(page.locator("#report")).to_contain_text("Attempt 1 of 3")
+        expect(page.locator('#report [data-field="retry_status"]')).to_contain_text("Retry pending")
+        expect(page.locator('#report [data-field="next_eligible"]')).to_be_visible()
+        expect(page.locator('#report [data-field="attempt_history"]')).to_contain_text("503")
+        page.keyboard.press("Escape")
+        page.get_by_role("link", name="Third", exact=True).click()
+        expect(page.locator("#report")).to_contain_text("Next eligible")
+        expect(page.locator("#report")).to_contain_text("No model request")
+        page.keyboard.press("Escape")
+        page.get_by_role("link", name="Run history").click()
+        expect(page.locator("tbody tr")).to_have_count(2)
+        expect(page.locator("tbody tr").first).to_contain_text("Completed with issues")
+        expect(page.locator("body")).to_contain_text("Last completed scan")
+        expect(page.locator("body")).to_contain_text("Last clean scheduled scan")
+        expect(page.locator(".automation")).to_contain_text("Last clean scheduled scan")
+        assert clean["failed"] == 0 and page.evaluate(
+            "document.documentElement.scrollWidth<=innerWidth"
+        )
+    finally:
+        page.close()
+
+
+def test_recovered_history_matches_database_after_two_503s(database, served, browser):
+    from playwright.sync_api import expect
+    from test_generation_recovery import expire
+    from test_pipeline import LocalSheet
+    from test_retry_ui import assert_counts
+
+    sheet = LocalSheet(_row())
+    for _ in range(2):
+        assert sheet.scan(httpx.Response(503))["failed"] == 1
+        expire(database)
+    assert sheet.scan(_MIXED)["validated_assessments"] == 1
+    uid = database.execute("SELECT id FROM assessments").fetchone()["id"]
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    try:
+        page.goto(f"{served}/?company={uid}")
+        report = page.locator("#report")
+        assert_counts(report, 3, 1, 1)
+        history = report.locator('[data-field="attempt_history"]')
+        history.locator("summary").click()
+        entries = history.get_by_role("listitem")
+        expect(entries).to_have_count(3)
+        for index, code in enumerate([503, 503, 200]):
+            expect(entries.nth(index)).to_contain_text(f"HTTP {code}")
+        expect(report.locator("details.candidate")).to_have_count(3)
+        page.keyboard.press("Escape")
+        page.get_by_role("link", name="Run history").click()
+        rows = page.locator(".runs tbody tr")
+        expect(rows).to_have_count(3)
+        for index in range(3):
+            validated = int(index == 0)
+            assert_counts(rows.nth(index), 1, validated, validated)
+    finally:
+        page.close()

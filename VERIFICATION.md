@@ -2,6 +2,8 @@
 
 The person checking the work should be able to reproduce it from a fresh checkout. Record actual results in [PROOF.md](PROOF.md). A green unit test and a working external integration answer different questions. Label them separately.
 
+**Recovery change · local verification only.** Use disposable Postgres schemas, isolated Sheet fixtures and a counting provider transport. Keep production data, credentials, deployment and live triggers untouched. Record live checks separately only after authorization.
+
 ## Evidence rules
 
 - **PASS** requires the observation specified below on the current revision with a reproducible command, URL, run ID or sanitized artifact. **FAIL** means an assertion was exercised and failed. **BLOCKED** names a missing external prerequisite. **NOT RUN** means no attempt has been made.
@@ -36,13 +38,15 @@ Require the push checks to run the opportunity and call-count regression tests u
 
 Apply migrations twice safely. Process a row, stop the original worker, restart the app and query the same assessment from a fresh process. Verify one assessment per research key, the stored array and all referenced evidence records. Confirm prior rows remain readable with application caches cleared. A local in-memory store cannot pass.
 
+Repeat the migration over the old single-attempt schema with saved successes, failures and receipts. Verify original records become attempt 1 without granting a retry. Preserve unknown historical run counters as null. Reject a duplicate ordinal or attempt 4. Confirm the reader cannot read private receipts and neither runtime role can delete reservations.
+
 ## V04 · Real discovery and browser evidence
 
 Use both a genuine public page and the JavaScript-only fixture C11 in [TEST-CASES.md](TEST-CASES.md). Capture the public URL, rendered interaction, excerpt, method, retrieval time and ID used by the assessment. Disable browser collection in a controlled negative test and prove that HTTP alone cannot satisfy the browser requirement. Confirm corroborating sources do not all repeat one origin. Inspect each factual statement against its passage and product scope. Test ambiguity, sparse evidence and safe handling of blocked pages.
 
-## V05 · Single-call accounting
+## V05 · HTTP attempts, successful generations and validated assessments
 
-Run these cases with a counting test transport, then verify one eligible fresh company and one unchanged rerun with the real provider. Use test inputs isolated from production credentials. Preserve sanitized transport counts and provider identifiers when available.
+Run these cases with a counting test transport. Reconcile each request with a committed reservation and the run's `model_calls`. Count completed generated candidates in `successful_generations` and saved decisions including abstentions in `validated_assessments`. Check cumulative `model.requests` from company detail. Preserve sanitized transport counts and provider identifiers when available. For a separately authorized live check, verify one eligible fresh company and one unchanged rerun with the real provider.
 
 | Scenario | New outbound generation attempts | Required check |
 |---|---:|---|
@@ -51,10 +55,13 @@ Run these cases with a counting test transport, then verify one eligible fresh c
 | Two different eligible companies in one batch | 2 total | Each has its own request and evidence. |
 | Cached rerun or pending-write retry | 0 | Assessment, evidence and provider count stay unchanged. |
 | Ambiguous name or insufficient collection | 0 | Explain the missing input or source. |
-| Invalid JSON, bad IDs, fourth opportunity or provider error | 1 for each fresh case | A second request would make the test fail. |
+| Invalid JSON, bad IDs, fourth opportunity, exhausted quota or permanent provider error | 1 for each fresh case | A second request would make the test fail. An invalid generated candidate counts as a generation and zero validated assessments. |
 | Worker disappears after dispatch | At most 1 total | An uncertain outcome blocks redispatch. No fabricated successful receipt. |
+| One or two 503 responses followed by success on due scans | 2 or 3 total | Retain every failure, one generation and one validated assessment. Reuse the interactive evidence packet. |
+| Three confirmed transient failures | 3 lifetime | No further eligibility. Later scheduled scans, duplicate inputs and manual triggers cannot obtain attempt 4. |
+| Temporary 429 then success | 2 over separate scans | Honor the longest applicable provider delay, local backoff and shared cooldown. An exhausted quota with a delay hint remains terminal. |
 
-Ensure a provider stub that returns 429 before a hypothetical success actually observes one request. This catches implicit retries. A provider call that never reached the network must not be counted as a measured successful inference.
+Ensure a provider stub that returns 429 before a hypothetical success observes exactly one request in the first scan. This catches implicit retries. Before the next eligible scan, inspect `attempt_no`, HTTP status, `error_kind`, `retry_eligible` and `next_retry` on a fresh connection. Verify 15–30 then 30–60 seconds of jittered backoff before applying longer Retry-After or RetryInfo delays. A reservation alone records zero HTTP requests and zero generations.
 
 ## V06 · All opportunities survive every layer
 
@@ -107,6 +114,10 @@ This helper assumes the unchanged fixture A, including its supported confidence 
 ## V07 · Recovery and idempotency
 
 In an isolated integration environment deliberately fail the first Sheet write after Postgres commits. Kill the worker, start a new process, restore write access and run again. Assert the saved verdict is synced, the Sheet row count is stable and no new model request occurs. Repeat after simulating a lost write acknowledgement. Test two workers competing for one key. Check a different official domain triggers fresh identity resolution and never receives the old assessment.
+
+Run C16–C23 against the migrated schema. Restart during backoff and check a premature scan sends nothing. Race two workers for the due retry, confirm one new dispatch, then check an unchanged synced rerun issues zero requests and zero Sheet writes. Compare original evidence IDs, hashes and browser interaction before and after recovery. Missing or altered evidence must block reuse.
+
+Dry-run a legacy provider failure in the isolated database and verify no writes. Authorize that UUID only, count zero provider requests from the command and check the next scan rechecks membership, input, model and budget. Retain attempt 1 and its receipt. Verify unrelated keys, uncertain outcomes, invalid output, successful generations and hard quota failures cannot be released by this action.
 
 ## V08 · Failure isolation and hostile inputs
 

@@ -9,6 +9,7 @@ import {
   type Cite,
 } from '../evidence/EvidenceExplorer'
 import { Confidence, Fit } from '../ui/Decision'
+import { ModelActivity, NextAction } from './ModelActivity'
 import { Comparison, FollowUp, OpportunitySection } from './OpportunitySections'
 
 function AssessmentHeader({ company }: { company: CompanyDetail }) {
@@ -37,8 +38,8 @@ function AssessmentHeader({ company }: { company: CompanyDetail }) {
           {plural(count, 'opportunity', 'opportunities')}
         </span>
         <span aria-hidden>·</span>
-        <span>{model ? plural(model.requests, 'model request') : 'No model request'}</span>
-        {model && <span className="text-xs">({model.model})</span>}
+        {!model?.requests && <span>No model request</span>}
+        {model && <span className="text-xs">{model.model}</span>}
         {primary && (
           <button
             type="button"
@@ -79,6 +80,7 @@ function AssessmentHeader({ company }: { company: CompanyDetail }) {
           {formatTime(company.updated_at)}
         </time>
       </p>
+      {model && <ModelActivity model={model} />}
     </header>
   )
 }
@@ -88,9 +90,10 @@ const statusNotes: Record<string, string> = {
   COLLECTION_INCOMPLETE: 'A usable set of public sources could not be collected.',
   INVALID_OUTPUT:
     'The model response failed validation. Review the cited material before pursuing a partnership.',
-  PROVIDER_ERROR:
-    'The provider returned an error. No recommendation was saved. This request will not retry automatically.',
+  PROVIDER_ERROR: 'The provider returned an error. No recommendation was saved.',
   UNCERTAIN: 'The outcome of the model request is unknown. A manual check is needed.',
+  DEFERRED: 'The assessment is waiting for a later scan.',
+  PRE_DISPATCH: 'The worker stopped before sending a request.',
   EVALUATING: 'The company is being evaluated. Check run history for progress.',
 }
 
@@ -114,8 +117,9 @@ function NoOpportunity({ company, onCite }: { company: CompanyDetail; onCite: Ci
         )}
       </div>
       <div className="space-y-2 leading-[1.6]">
-        {message && <p>{message}</p>}
-        {status === 'INVALID_OUTPUT' && (
+        {message && (!company.next_action || status === 'INVALID_OUTPUT') && <p>{message}</p>}
+        {abstention && <p className="font-medium">Grounded abstention</p>}
+        {status === 'INVALID_OUTPUT' && !company.next_action && (
           <p>Review the source passages manually. Another scan will reuse this outcome.</p>
         )}
         {explanation && status === 'INVALID_OUTPUT' && (
@@ -139,6 +143,13 @@ function NoOpportunity({ company, onCite }: { company: CompanyDetail; onCite: Ci
           onCite={onCite}
         />
       </div>
+      <NextAction company={company} />
+      {company.category === 'collection' && company.collection?.stage && (
+        <p className="text-sm text-muted">
+          Collection · {company.collection.stage} · {company.collection.searches} searches · {company.collection.visits} visits
+          {' '}including {company.collection.browser_visits} browser documents
+        </p>
+      )}
       {question && <FollowUp question={question} />}
     </section>
   )
@@ -152,6 +163,15 @@ export function Assessment({ company }: { company: CompanyDetail }) {
       className="px-4 pt-5 pb-12 text-sm text-(--ink) [overflow-wrap:anywhere] sm:px-7 sm:pt-7"
     >
       <AssessmentHeader company={company} />
+      {company.scope === 'historical' && (
+        <p className="mb-4 font-medium text-muted">Historical assessment · outside the current Sheet snapshot</p>
+      )}
+      {!!company.prose_review?.length && (
+        <p className="mb-4 font-medium text-critical">
+          Wording needs review for {company.prose_review.map(i => company.opportunities[i]?.dataset).join(', ')}.
+          Compare the original rationale with the cited passages.
+        </p>
+      )}
       {company.opportunities.length > 1 && <Comparison company={company} />}
       {company.opportunities.length ? (
         <div className="space-y-3">

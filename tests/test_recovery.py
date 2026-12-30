@@ -146,7 +146,7 @@ def _scan(folder, rows, run_id, action="ok", trigger="schedule", entered=None, r
         with connect() as db:
             reserved = db.execute(
                 """SELECT m.requests, m.state, m.owner FROM model_attempts m
-                   JOIN assessments a USING(research_key) WHERE a.domain=%s""",
+                   JOIN assessments a USING(research_key) WHERE a.domain=%s ORDER BY m.attempt_no DESC""",
                 (domain,),
             ).fetchone()
         _log(folder, "reservations", json.dumps(reserved))
@@ -158,6 +158,8 @@ def _scan(folder, rows, run_id, action="ok", trigger="schedule", entered=None, r
             os._exit(70)
         if action == "timeout":
             raise httpx.ReadTimeout("Fixture response lost", request=request)
+        if action == "outage":
+            return httpx.Response(503)
         if action == "quota" and len(_read_log(folder, "outbound")) == 1:
             return httpx.Response(429, headers={"x-request-id": "fixture-rate-limit"})
         return httpx.Response(
@@ -324,13 +326,15 @@ def test_v07_sync_after_interruption(database, tmp_path, action, exitcode, writt
     _accounting(database, tmp_path, [_DOMAIN])
 
 
-def test_c13_provider_429_no_automatic_retry(database, tmp_path):
+def test_c13_provider_429_no_early_retry(database, tmp_path):
     failed, good = _row(), _row("Different fictional", "second.example.org")
     rows = [failed, good]
     first = _run(database, tmp_path, rows, "first", "quota")
     assert first["model_calls"] == 2 and first["failed"] == 1
     assert _result(tmp_path, failed)[:5] == ["PROVIDER_ERROR", "", "", "", 0]
     assert "429" in _result(tmp_path, failed)[5]
+    assert database.execute("""SELECT retry_eligible AND next_retry>now() AS waiting
+               FROM model_attempts WHERE http_status=429""").fetchone()["waiting"]
     _winner(tmp_path, good)
     retry = _run(database, tmp_path, rows, "restart")
     assert retry["model_calls"] == 0 and retry["skipped"] == 2
