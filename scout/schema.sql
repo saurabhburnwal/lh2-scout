@@ -69,9 +69,61 @@ CREATE TABLE IF NOT EXISTS evidence (
  page_text text NOT NULL,
  PRIMARY KEY(research_key,id)
 );
-CREATE OR REPLACE VIEW public_attempts AS
- SELECT research_key, owner, requests, state, model, dispatched_at, received_at
- FROM model_attempts;
 CREATE OR REPLACE VIEW public_evidence AS
  SELECT research_key,id,url,publisher,source_group,passage,method,fetched_at,content_hash,interaction
  FROM evidence;
+
+-- Additive upgrade. Existing reservations and assessments keep their identities.
+ALTER TABLE assessments ADD COLUMN IF NOT EXISTS collection jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE model_attempts ADD COLUMN IF NOT EXISTS http_status int;
+ALTER TABLE model_attempts ADD COLUMN IF NOT EXISTS retry_after int;
+ALTER TABLE model_attempts ADD COLUMN IF NOT EXISTS cooldown_until timestamptz;
+ALTER TABLE model_attempts ADD COLUMN IF NOT EXISTS elapsed_ms int;
+ALTER TABLE model_attempts ADD COLUMN IF NOT EXISTS stage text;
+ALTER TABLE model_attempts ADD COLUMN IF NOT EXISTS receipt bytea;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS deferred int NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS provider_health (
+ provider text NOT NULL,
+ model text NOT NULL,
+ streak int NOT NULL DEFAULT 0,
+ next_eligible timestamptz,
+ PRIMARY KEY(provider,model)
+);
+CREATE TABLE IF NOT EXISTS collection_history (
+ research_key text NOT NULL REFERENCES assessments,
+ run_id text NOT NULL REFERENCES runs,
+ collected_at timestamptz NOT NULL DEFAULT now(),
+ status text NOT NULL,
+ reason text NOT NULL,
+ diagnostics jsonb NOT NULL,
+ next_retry timestamptz,
+ PRIMARY KEY (research_key, run_id)
+);
+CREATE TABLE IF NOT EXISTS sheet_snapshots (
+ sheet_id text PRIMARY KEY,
+ read_at timestamptz NOT NULL DEFAULT now(),
+ -- One key per input UUID. Duplicate keys intentionally count alias rows.
+ keys text[] NOT NULL
+);
+CREATE OR REPLACE VIEW public_membership WITH (security_barrier=true) AS
+ SELECT read_at, k.research_key, count(k.research_key)::int AS row_count
+ FROM sheet_snapshots s LEFT JOIN LATERAL unnest(s.keys) k(research_key) ON true
+ WHERE encode(sha256(convert_to(s.sheet_id, 'UTF8')), 'hex') =
+       current_setting('scout.workbook', true)
+ GROUP BY read_at, k.research_key;
+CREATE OR REPLACE VIEW public_attempts AS
+ SELECT research_key, owner, requests, state, model, dispatched_at, received_at,
+        http_status, retry_after, elapsed_ms, stage
+ FROM model_attempts;
+
+-- Store a replaced, unspent collection packet before refreshing it.
+CREATE TABLE IF NOT EXISTS collection_archive (
+ research_key text NOT NULL REFERENCES assessments,
+ run_id text NOT NULL REFERENCES runs,
+ prior_status text NOT NULL,
+ prior_reason text NOT NULL,
+ prior_diagnostics jsonb NOT NULL,
+ prior_retry timestamptz,
+ prior_evidence jsonb,
+ PRIMARY KEY (research_key,run_id)
+);

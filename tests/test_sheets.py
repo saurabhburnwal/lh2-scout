@@ -152,3 +152,13 @@ def test_setup_refuses_populated_workbook(sheet):
     with pytest.raises(SheetError, match="Refusing"):
         sheet.initialize()
     assert all(call.args[0] == "GET" for call in sheet.session.request.call_args_list)
+
+
+def test_partial_uuid_reread_must_not_be_a_snapshot(sheet):
+    sheet.session.request.side_effect = [
+        read_grid(["New company"]),
+        reply({"totalUpdatedCells": 1}),
+        read_grid(),
+    ]
+    with pytest.raises(SheetError):
+        sheet.read()

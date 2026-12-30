@@ -10,7 +10,7 @@ import multiprocessing
 import os
 import re
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic, sleep
 from uuid import uuid4
@@ -19,6 +19,7 @@ import httpx
 import pytest
 from psycopg.conninfo import make_conninfo
 
+from scout.admission import Clock
 from scout.db import connect
 from scout.discovery import canonical_domain
 from scout.sheets import Row, SheetError
@@ -134,7 +135,18 @@ def _scan(folder, rows, run_id, action="ok", trigger="schedule", entered=None, r
                 raise SheetError("Fixture acknowledgement lost")
             return True
 
-    def discover(company, website, country):
+    class OutageClock(Clock):
+        # Keep the two spent failures scenario by spacing them across two windows.
+        elapsed = timedelta()
+
+        def now(self):
+            return datetime.now(UTC) + self.elapsed
+
+    clock = OutageClock()
+
+    def discover(company, website, country, *, retry):
+        if action == "outage" and len(_read_log(folder, "lookups")) == 1:
+            clock.elapsed += timedelta(seconds=121)
         domain = canonical_domain(website)
         _log(folder, "lookups", domain)
         return _discover(company, domain)
@@ -158,6 +170,8 @@ def _scan(folder, rows, run_id, action="ok", trigger="schedule", entered=None, r
             os._exit(70)
         if action == "timeout":
             raise httpx.ReadTimeout("Fixture response lost", request=request)
+        if action == "outage":
+            return httpx.Response(503)
         if action == "quota" and len(_read_log(folder, "outbound")) == 1:
             return httpx.Response(429, headers={"x-request-id": "fixture-rate-limit"})
         return httpx.Response(
@@ -180,7 +194,14 @@ def _scan(folder, rows, run_id, action="ok", trigger="schedule", entered=None, r
 
         sys.setprofile(stop_before_validation)
 
-    run(Sheet(), run_id, trigger, discover=discover, transport=httpx.MockTransport(transport))
+    run(
+        Sheet(),
+        run_id,
+        trigger,
+        discover=discover,
+        transport=httpx.MockTransport(transport),
+        clock=clock,
+    )
 
 
 def _start(*args, **kwargs):

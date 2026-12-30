@@ -271,3 +271,42 @@ def test_empty_and_unauthorized(served, browser):
     page.get_by_text("Run history").click()
     page.get_by_text("No completed scans yet.").wait_for(timeout=3000)
     page.close()
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_current_history_and_budget_actions(database, served, browser, width):
+    from playwright.sync_api import expect
+    from test_pipeline import LocalSheet
+
+    sheet = LocalSheet(_row("First", "one.org"))
+    clean = sheet.scan(_MIXED)
+    sheet.rows += [_row("Second", "two.org"), _row("Third", "three.org")]
+    mixed = sheet.scan(
+        httpx.Response(503, headers={"Retry-After": "120"}), trigger="workflow_dispatch"
+    )
+    assert mixed["synced"] == 2 and mixed["failed"] == 1 and mixed["model_calls"] == 1
+    assert sheet.scan(trigger="local")["skipped"] == 3
+    page = browser.new_page(viewport={"width": width, "height": 840})
+    try:
+        page.goto(served)
+        expect(page.locator(".automation")).to_contain_text("Completed with issues")
+        expect(page.locator(".totals")).to_contain_text("3 Sheet rows")
+        page.get_by_role("link", name="Second", exact=True).click()
+        expect(page.locator("#report")).to_contain_text("Attempt spent")
+        expect(page.locator("#report")).to_contain_text("separate approval")
+        page.keyboard.press("Escape")
+        page.get_by_role("link", name="Third", exact=True).click()
+        expect(page.locator("#report")).to_contain_text("Next eligible")
+        expect(page.locator("#report")).to_contain_text("No model request")
+        page.keyboard.press("Escape")
+        page.get_by_role("link", name="Run history").click()
+        expect(page.locator("tbody tr")).to_have_count(2)
+        expect(page.locator("tbody tr").first).to_contain_text("Completed with issues")
+        expect(page.locator("body")).to_contain_text("Last completed scan")
+        expect(page.locator("body")).to_contain_text("Last clean scheduled scan")
+        expect(page.locator(".automation")).to_contain_text("Last clean scheduled scan")
+        assert clean["failed"] == 0 and page.evaluate(
+            "document.documentElement.scrollWidth<=innerWidth"
+        )
+    finally:
+        page.close()

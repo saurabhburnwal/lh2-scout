@@ -49,7 +49,8 @@ def _exercise(database, response, *, row=None, research=None):
     sheets = Sheets(session, os.environ["SHEET_ID"])
     requests, discoveries = [], []
 
-    def collect(company, website, country):
+    def collect(company, website, country, *, retry):
+        assert retry == 0
         discoveries.append((company, website, country))
         return research
 

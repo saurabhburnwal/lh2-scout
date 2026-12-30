@@ -65,7 +65,7 @@ flowchart LR
 - **Collection.** [Discovery](scout/discovery/) checks identity and follows public links, including partner pages, documentation and restrictions. Tavily supplies leads with generated answers disabled. A browser click must reveal a relevant passage. Scout checks public addresses on redirects and browser requests, skips barriers and excludes snippets from evidence.
 - **Generation.** A resolved company needs at least two distinct observations, including a Playwright passage. The [worker](scout/worker.py) uses Postgres session locks and a committed, unique reservation keyed by verified domain, country and rubric version. A transport counter records outbound attempts. The [judge](scout/judge.py) sends all evidence together with retries, fallback models and repair calls disabled.
 - **Validation.** The response is saved privately before parsing. Strict validation rejects malformed structures, a fourth opportunity, duplicate candidates, invented evidence IDs and missing browser citations. Checks cover quotations, numbers and selected scope conflicts. A person should still compare every claim with its source, especially product limits, retention and rights.
-- **Persistence.** [Five tables](scout/schema.sql) hold runs, row mappings, assessments, model attempts and evidence. The ordered JSONB array and pending row mapping are durable before sync. The [Sheets client](scout/sheets.py) re-finds the UUID in hidden column N and compares the inputs before updating D–M as literal values. Concurrent edits between the final read and write remain a narrow race.
+- **Persistence.** [Postgres](scout/schema.sql) stores runs, row mappings, assessments, attempts, evidence, collection history, provider cooldowns and workbook snapshots. The ordered JSONB array and pending row mapping are durable before sync. The [Sheets client](scout/sheets.py) re-finds the UUID in hidden column N and compares the inputs before updating D–M as literal values. Concurrent edits between the final read and write remain a narrow race.
 - **Delivery.** [FastAPI](scout/web.py) serves the [React and TypeScript workspace](frontend/src/) and reads from Postgres. TanStack Query refreshes the list and polls an active run. The worker runs independently of the web process, so a cold or unavailable dashboard does not prevent scheduled research and Sheet updates.
 
 ### How Scout selects and checks sources
@@ -219,7 +219,7 @@ Local scans return a UUID. Query it through the run endpoint. Dashboard history 
 | --- | --- |
 | `GET /` | Workspace with deep links at `/?company=<uuid>` and `/?view=runs` |
 | `GET /health` | Process status and configured revision |
-| `GET /companies` | Company summaries, latest triggers, last successful schedule and recent workflow history |
+| `GET /companies` | Current companies, Sheet row count, latest triggers, last completed scan, last clean schedule and recent workflow history |
 | `GET /companies/{uuid}` | Full ordered decisions, primary index, abstention, evidence and measured model attempts |
 | `GET /runs/{id}` | Saved run or GitHub progress while the worker is starting |
 | `POST /runs` | Reviewer code in a JSON `code` field. Returns HTTP 202 and a confirmed GitHub run ID on acceptance |
@@ -233,6 +233,51 @@ Both protected routes share a per-process limit of 15 attempts per minute. Dispa
 - **After dispatch.** A confirmed provider error becomes `PROVIDER_ERROR`. A bad reply becomes `INVALID_OUTPUT`. A timeout or abandoned reservation becomes `UNCERTAIN` on recovery. Inspect `model_attempts` privately by owning run, checking state, timestamps, measured requests and any provider ID against provider records. Preserve the reservation. The counter measures transport attempts and cannot prove remote execution after a lost response.
 - **Sheet failure.** A later scan can sync the stored decision after backoff. Reordered rows are located by UUID. The worker skips edited or missing targets. A new verified domain or country creates a different research key.
 - **Free-tier capacity.** [Tavily](https://docs.tavily.com/documentation/api-credits) allows 1,000 monthly credits on its free plan. Four basic searches per discovery would consume that allowance in 250 discoveries before other usage. [Neon Free](https://neon.com/pricing) limits compute and storage. Monitor provider quotas, the [Actions allowance](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) and Northflank Sandbox capacity. There are up to 96 scheduled starts per day. Each pipeline job has a 25-minute timeout. Cold starts, image builds and GitHub queue delays can extend the wait.
+
+### Read-only recovery report
+
+Use the migrated database with an authorized, private operator connection in `DATABASE_URL` and the configured `SHEET_ID`. Run this in the worker environment. The web role has no access to receipts.
+
+```bash
+python -m scout.recovery --dry-run
+python -m scout.recovery --dry-run --id "$ASSESSMENT_UUID"
+```
+
+The command opens a repeatable-read, read-only transaction. It emits assessment UUIDs, membership, status, category, measured requests, safe timing, next action and eligibility. `additional_calls` counts the extra generations a spent, unrecoverable result would need under a future policy. It excludes first attempts for pending work. A zero for an uncertain outcome means automatic dispatch is blocked. A null membership means no completed snapshot is available. The report never contacts a provider, opens the Sheet, changes a decision or prints a receipt.
+
+| Persisted condition | What happens on a scan |
+| --- | --- |
+| Collection incomplete with no attempt | Pass the saved failure count to discovery when due. The first wait is 10 minutes and doubles to a 640-minute cap. Longer source hints take precedence up to one day. The new collector allows three rounds, including when a migrated row already has failures. Review access after that. Replaced packets stay private. |
+| Deferred | Recheck the saved packet when due, even if the pending status was synced. Admission runs before reservation. A deferred assessment has zero reservations and zero requests. |
+| Received | Validate the saved original against the original packet locally. Keep the raw receipt even when rejected. |
+| Confirmed HTTP error or invalid output | Keep the terminal attempt. Run now cannot retry it. The report may check an invalid original locally, but cannot promote it. A missing citation must stay missing. |
+| Pre-dispatch failure | Inspect configuration and the zero-request reservation. No automated reuse. |
+| Uncertain or interrupted ownership | Check the owner and provider accounting privately. Never redispatch automatically. |
+| Pending Sheet write | Retry the saved projection on its own schedule, with a fresh UUID and input check. |
+
+### Provider cooldown and row diagnostics
+
+The first HTTP 503 closes admission for that Gemini model. A positive HTTP 429 or 503 `Retry-After` sets the delay, capped at 24 hours. Without a hint, `SCOUT_COOLDOWN_SECONDS` sets the worker's initial upper bound in seconds (default 120, range 1–3600). Consecutive failures double the bound up to one hour. Jitter selects 80–100% of that bound. A single unhinted 429 uses a shorter 250–500 ms pause so the next independent company can proceed. Workers wait inline for at most half a second. The current workflow uses defaults.
+
+The provider lock covers the admission check through durable receipt storage. A deferred assessment retains its verified packet and eligibility time. A due pending company goes first, and a successful response clears the streak. An interrupted recovery attempt leaves a bounded hold for other keys. A spent failure always retains its reservation.
+
+The worker emits one JSON event per processed or skipped row. Use `run_id`, `revision` and `correlation_id` to trace a row without exposing its inputs. Compare `outcome`, `reason_code`, `stage`, `model_attempts`, `provider_status` and `sync`. A synced failure is a status write. A valid abstention has reason code `abstention`. A skipped row reports `skip_reason` and any `next_eligible` time. The original `new_rows` counter includes saved recollections. Use `collection` to distinguish fresh, cached and recollected work, and `retry_index` to see the rotation. Evidence counts refer to the stored packet. `deferred` counts admission decisions even if the subsequent write fails.
+
+Run `python -m pytest -q tests/test_incident.py` against the disposable database for a controlled incident replay. All model and search responses are fixtures. The guide tests use actual Chromium clicks on intercepted public-site fixtures.
+
+The generation schema limits citations to the packet and requires an exact browser observation tied to an unsorted candidate fact or the abstention. Existing saved decisions still require a supported inline browser citation. The original candidate fields remain the public and Sheet projections. The detail view flags questionable historical wording for human review without silently replacing it. Text checks are conservative heuristics. Review meaning, consent, scope and linkage against the cited sources.
+
+### Proposed exception process · disabled
+
+There is no command to grant another generation. If the owner later approves a policy change, require an explicit assessment UUID allowlist, reason, actor, budget and expiring approval. Dry-run those IDs first. Exclude uncertain, active, recoverable and already retried attempts. Under the original research lock, verify the parent, evidence digest and current Sheet membership again. Keep the parent attempt and evidence immutable. Create a separately audited child with a unique parent constraint, a single committed owner and a maximum of one additional request per approved row. Record every transition and receipt, including failures. Require review before switching any current mapping. Never delete reservations, edit a saved reply, change identities or bump the rubric to obtain another call.
+
+### Rollout and rollback for the owner
+
+1. Keep the release hold until authorized. Back up the database and record both previous image digests. Let active owners finish. Apply the additive schema as migration owner, then apply and verify grants as in [Create Postgres roles](#1-create-postgres-roles). Keep the worker on a direct session connection. Confirm the web role can select safe membership and cannot read snapshots, archives, raw attempts or Sheet IDs.
+2. Run the dry report. Check the configured workbook, model and database alignment privately. Release the worker first. Allow a separately authorized complete scan to establish the first snapshot before switching the web image. The first scan can spend normal collection and generation budgets.
+3. Check the number of current assessment keys separately from Sheet UUIDs. A full validated read replaces the scoped membership atomically. Edits, deletions and aliases retain historical deep links. A failed read leaves the previous snapshot intact. Before the first snapshot, the API reports `awaiting_snapshot`.
+4. Verify GitHub's default branch, enabled workflow, event, job step, revision and matching worker run ID. Manual dispatch and push CI cannot demonstrate a scheduled execution. A completed scan can include failures. A clean scheduled scan has zero failures and zero new deferrals. Skips prove no new work on those rows.
+5. For rollback, pause inference and revert the web image. Keep the additive tables, views, grants, reservations and receipts. An older worker lacks cooldown admission and deferred wake-up logic. Keep it stopped until a compatible worker can resume safely. Recheck the report and pending writes before resuming.
 
 ## Verification results
 

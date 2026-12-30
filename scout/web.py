@@ -1,5 +1,6 @@
 """Read-only results and a narrowly scoped GitHub dispatch gateway."""
 
+import hashlib
 import os
 import re
 import secrets
@@ -20,7 +21,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .config import validate_web
 from .db import connect
-from .results import primary
+from .judge import prose_review
+from .results import disposition, primary
 
 ROOT = Path(__file__).parent
 
@@ -71,6 +73,11 @@ def run_summary(row):
     # Preserve the GitHub event in the public API and expose dispatch provenance separately.
     if row and row["trigger"] == "external_cron":
         row = {**row, "trigger": "workflow_dispatch", "source": "cron-job.org"}
+    if row:
+        label = row["status"].capitalize()
+        if row["status"] == "complete" and row["failed"]:
+            label = "Completed with issues"
+        row = {**row, "display_status": label}
     if row and row["id"].isdigit():
         row = {
             **row,
@@ -79,12 +86,22 @@ def run_summary(row):
     return row
 
 
+def membership(db):
+    # A transaction-local scope works with pooled web connections.
+    token = hashlib.sha256(os.environ["SHEET_ID"].encode()).hexdigest()
+    db.execute("SELECT set_config('scout.workbook', %s, true)", (token,))
+
+
 def project(row):
     return {
         **{
             k: row[k]
             for k in ("id", "company", "domain", "country", "status", "reason", "updated_at")
         },
+        **disposition(row),
+        "scope": "current" if row["row_count"] else "historical",
+        "sheet_row_count": row["row_count"] or 0,
+        "collection": row["collection"],
         "primary": primary(row),
         "opportunity_count": len(row["opportunities"]),
     }
@@ -92,16 +109,31 @@ def project(row):
 
 @app.get("/companies")
 def companies():
-    with connect(web=True) as db:
-        rows = db.execute("SELECT * FROM assessments ORDER BY updated_at DESC").fetchall()
+    with connect(web=True) as db, db.transaction():
+        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        membership(db)
+        snapshot = db.execute("SELECT max(read_at) AS at FROM public_membership").fetchone()
+        rows = db.execute("""SELECT a.*,s.row_count,m.state attempt_state FROM assessments a
+            JOIN public_membership s USING(research_key) LEFT JOIN public_attempts m USING(research_key)
+            ORDER BY a.updated_at DESC""").fetchall()
         runs = db.execute("""SELECT DISTINCT ON (trigger) * FROM runs
             WHERE trigger IN ('schedule','workflow_dispatch','external_cron') ORDER BY trigger, started_at DESC""").fetchall()
         scheduled = db.execute("""SELECT * FROM runs WHERE trigger='schedule' AND status='complete'
                                  ORDER BY started_at DESC LIMIT 1""").fetchone()
+        clean = db.execute("""SELECT * FROM runs WHERE trigger='schedule' AND status='complete'
+                AND failed=0 AND deferred=0 ORDER BY ended_at DESC LIMIT 1""").fetchone()
+        completed = db.execute("""SELECT * FROM runs WHERE trigger IN ('schedule','workflow_dispatch','external_cron')
+                AND status='complete' ORDER BY ended_at DESC LIMIT 1""").fetchone()
         history = db.execute("""SELECT * FROM runs WHERE trigger IN ('schedule','workflow_dispatch','external_cron')
                                 ORDER BY started_at DESC LIMIT 40""").fetchall()
         return {
             "companies": [project(a) for a in rows],
+            "scope": "current" if snapshot["at"] else "awaiting_snapshot",
+            "snapshot_at": snapshot["at"],
+            "sheet_row_count": sum(a["row_count"] for a in rows),
+            "last_clean_schedule": run_summary(clean),
+            "last_completed": run_summary(completed),
+            "schedule": "Every 15 minutes at :07, :22, :37 and :52 UTC",
             "runs": [run_summary(r) for r in runs],
             "history": [run_summary(r) for r in history],
             "last_schedule": run_summary(scheduled),
@@ -110,8 +142,14 @@ def companies():
 
 @app.get("/companies/{company_id}")
 def company(company_id: UUID):
-    with connect(web=True) as db:
-        row = db.execute("SELECT * FROM assessments WHERE id=%s", (company_id,)).fetchone()
+    with connect(web=True) as db, db.transaction():
+        membership(db)
+        row = db.execute(
+            """SELECT a.*,s.row_count,m.state attempt_state FROM assessments a
+            LEFT JOIN public_membership s USING(research_key)
+            LEFT JOIN public_attempts m USING(research_key) WHERE a.id=%s""",
+            (company_id,),
+        ).fetchone()
         if not row:
             raise HTTPException(404, "Assessment not found")
         key = row["research_key"]
@@ -122,13 +160,15 @@ def company(company_id: UUID):
             (key,),
         ).fetchall()
         model = db.execute(
-            """SELECT owner,requests,state,model,dispatched_at,received_at
+            """SELECT owner,requests,state,model,dispatched_at,received_at,
+            http_status,stage,elapsed_ms,retry_after
             FROM public_attempts WHERE research_key=%s""",
             (key,),
         ).fetchone()
         return {
             **project(row),
             "opportunities": row["opportunities"],
+            "prose_review": prose_review(row["opportunities"], evidence),
             "primary_index": row["primary_index"],
             "abstention": row["abstention"],
             "evidence": evidence,

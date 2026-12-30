@@ -91,6 +91,8 @@ const statusNotes: Record<string, string> = {
   PROVIDER_ERROR:
     'The provider returned an error. No recommendation was saved. This request will not retry automatically.',
   UNCERTAIN: 'The outcome of the model request is unknown. A manual check is needed.',
+  DEFERRED: 'Waiting for the provider cooldown to end.',
+  PRE_DISPATCH: 'The worker stopped before sending a request.',
   EVALUATING: 'The company is being evaluated. Check run history for progress.',
 }
 
@@ -114,8 +116,9 @@ function NoOpportunity({ company, onCite }: { company: CompanyDetail; onCite: Ci
         )}
       </div>
       <div className="space-y-2 leading-[1.6]">
-        {message && <p>{message}</p>}
-        {status === 'INVALID_OUTPUT' && (
+        {message && (!company.next_action || status === 'INVALID_OUTPUT') && <p>{message}</p>}
+        {abstention && <p className="font-medium">Grounded abstention</p>}
+        {status === 'INVALID_OUTPUT' && !company.next_action && (
           <p>Review the source passages manually. Another scan will reuse this outcome.</p>
         )}
         {explanation && status === 'INVALID_OUTPUT' && (
@@ -139,6 +142,20 @@ function NoOpportunity({ company, onCite }: { company: CompanyDetail; onCite: Ci
           onCite={onCite}
         />
       </div>
+      {company.scope !== 'historical' && company.next_action && (
+        <div className="space-y-1 text-sm">
+          <p><strong>Next step</strong> · {company.next_action}</p>
+          {company.next_eligible && (
+            <p>Next eligible · <time dateTime={company.next_eligible}>{formatTime(company.next_eligible)}</time></p>
+          )}
+        </div>
+      )}
+      {company.category === 'collection' && company.collection?.stage && (
+        <p className="text-sm text-muted">
+          Collection · {company.collection.stage} · {company.collection.searches} searches · {company.collection.visits} visits
+          {' '}including {company.collection.browser_visits} browser documents
+        </p>
+      )}
       {question && <FollowUp question={question} />}
     </section>
   )
@@ -152,6 +169,15 @@ export function Assessment({ company }: { company: CompanyDetail }) {
       className="px-4 pt-5 pb-12 text-sm text-(--ink) [overflow-wrap:anywhere] sm:px-7 sm:pt-7"
     >
       <AssessmentHeader company={company} />
+      {company.scope === 'historical' && (
+        <p className="mb-4 font-medium text-muted">Historical assessment · outside the current Sheet snapshot</p>
+      )}
+      {!!company.prose_review?.length && (
+        <p className="mb-4 font-medium text-critical">
+          Wording needs review for {company.prose_review.map(i => company.opportunities[i]?.dataset).join(', ')}.
+          Compare the original rationale with the cited passages.
+        </p>
+      )}
       {company.opportunities.length > 1 && <Comparison company={company} />}
       {company.opportunities.length ? (
         <div className="space-y-3">

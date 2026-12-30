@@ -9,6 +9,8 @@ const labels: Record<string, string> = {
   INVALID_OUTPUT: 'Invalid output',
   PROVIDER_ERROR: 'Provider error',
   EVALUATING: 'Evaluating',
+  DEFERRED: 'Deferred',
+  PRE_DISPATCH: 'Before dispatch',
   workflow_dispatch: 'Manual',
   'cron-job.org': 'External timer',
   schedule: 'Scheduled',

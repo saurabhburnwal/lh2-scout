@@ -24,7 +24,7 @@ class InvalidOutput(ValueError):
         super().__init__(path)
 
 
-def retry_hint(value):
+def retry_hint(value, *, now=None):
     """Only integer delta-seconds or a timezone-aware HTTP date."""
     if not value:
         return None
@@ -32,7 +32,9 @@ def retry_hint(value):
         if re.fullmatch(r"[0-9]+", value.strip()):
             seconds = int(value)
         else:
-            seconds = math.ceil((parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds())
+            seconds = math.ceil(
+                (parsedate_to_datetime(value) - (now or datetime.now(UTC))).total_seconds()
+            )
         return seconds if 0 < seconds <= 2**31 - 1 else None
     except (ValueError, TypeError, OverflowError):
         return None
@@ -227,6 +229,7 @@ def generate(
     transport: httpx.BaseTransport | None = None,
     *,
     on_receipt=None,
+    now=None,
 ) -> tuple[str, str | None]:
     """Send exactly one request. The caller must own a committed reservation."""
     key = os.environ["GEMINI_API_KEY"].strip()
@@ -281,7 +284,7 @@ def generate(
         raise ProviderError(
             response.status_code,
             rid,
-            retry_hint(response.headers.get("Retry-After")),
+            retry_hint(response.headers.get("Retry-After"), now=now() if now else None),
             response.content,
         )
     if on_receipt:

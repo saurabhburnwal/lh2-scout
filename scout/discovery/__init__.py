@@ -335,7 +335,10 @@ def discover(company: str, website: str = "", country: str = "", *, retry=0) -> 
     ):
         plan = [*ranked, home.url]
     if retry and len(plan) > 1:
-        offset = retry % len(plan)
+        # With many leads, spend each two-document window on fresh candidates.
+        # For short lists overlap by one, so redirects cannot starve the next guide.
+        stride = 2 if len(plan) > 4 else 1
+        offset = (retry * stride) % len(plan)
         plan = plan[offset:] + plan[:offset]
     stage = "browser"
     pages = []

@@ -43,6 +43,11 @@ export interface Company {
   status: string
   reason: string
   updated_at: string
+  category?: string
+  scope?: 'current' | 'historical'
+  next_action?: string
+  next_eligible?: string | null
+  collection?: { stage?: string; visits?: number; browser_visits?: number; searches?: number }
   opportunity_count: number
   primary: {
     dataset: string
@@ -55,6 +60,7 @@ export interface Company {
 }
 
 export interface CompanyDetail extends Company {
+  prose_review?: number[]
   opportunities: Opportunity[]
   primary_index: number | null
   abstention: { reason: string; evidence_ids: string[]; follow_up: string } | null
@@ -81,6 +87,7 @@ export interface Run {
   stage?: string
   revision?: string
   new_rows?: number
+  deferred?: number
   skipped?: number
   failed?: number
   synced?: number
@@ -93,5 +100,10 @@ export interface Workspace {
   companies: Company[]
   runs: Run[]
   last_schedule: Run | null
+  last_clean_schedule?: Run | null
+  last_completed?: Run | null
+  schedule?: string
+  scope?: 'current' | 'awaiting_snapshot'
+  sheet_row_count?: number
   history: Run[]
 }

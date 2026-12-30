@@ -52,12 +52,34 @@ export function RunHistory({ data, current }: { data: Workspace; current?: Run }
   const Arrow = ascending ? ArrowUp : ArrowDown
   return (
     <>
-      <div className="latest">
+      {(data.schedule || data.last_completed !== undefined) && (
+        <div className="space-y-1 text-sm text-muted">
+          {data.schedule && <p>Configured schedule · {data.schedule}</p>}
+          {data.last_completed !== undefined && (
+            <p>
+              Last completed scan ·{' '}
+              {data.last_completed ? (
+                <>
+                  {label(data.last_completed.source ?? data.last_completed.trigger)} · {formatTime(data.last_completed.ended_at)} ·{' '}
+                  <RunState run={data.last_completed} />
+                </>
+              ) : (
+                'None recorded'
+              )}
+            </p>
+          )}
+        </div>
+      )}
+      <section className="automation latest items-start" aria-label="Automation activity">
         <Latest title="Latest external timer run" run={latest('cron-job.org')} />
         <Latest title="Latest manual run" run={latest('workflow_dispatch')} />
         <Latest title="Latest scheduled run" run={latest('schedule')} />
-        <Latest title="Last successful schedule" run={data.last_schedule} />
-      </div>
+        {data.last_clean_schedule === undefined ? (
+          <Latest title="Last successful schedule" run={data.last_schedule} />
+        ) : (
+          <Latest title="Last clean scheduled scan" run={data.last_clean_schedule} />
+        )}
+      </section>
       <section className="surface">
         <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4">
           <h2 className="section-heading">Recent runs</h2>
@@ -65,6 +87,11 @@ export function RunHistory({ data, current }: { data: Workspace; current?: Run }
             Local time · {Intl.DateTimeFormat().resolvedOptions().timeZone}
           </span>
         </div>
+        {data.schedule && (
+          <p className="fine px-5 pb-3">
+            Synced counts Sheet writes, including error statuses. Skipped rows keep their previous result.
+          </p>
+        )}
         {history.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 pb-3">
             <div role="group" aria-label="Trigger" className="flex flex-wrap items-center gap-x-4">
@@ -121,7 +148,10 @@ export function RunHistory({ data, current }: { data: Workspace; current?: Run }
                 </td>
                 <td>
                   <RunState run={run} />
-                  <div className="fine mt-1">{run.stage}</div>
+                  {!!run.deferred && <div className="fine mt-1">{run.deferred} deferred</div>}
+                  {run.stage && run.stage !== 'Completed with issues' && (
+                    <div className="fine mt-1">{run.stage}</div>
+                  )}
                   {run.error && run.error !== run.stage && (
                     <span className="text-xs text-critical">{run.error}</span>
                   )}

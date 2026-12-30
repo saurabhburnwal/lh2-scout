@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
@@ -96,12 +97,17 @@ class Sheets:
     def _rows(self):
         # Read formulas literally. A changing calculated value must not create
         # an unbounded stream of new inputs.
-        grid = self._request(
+        response = self._request(
             "GET", f"/values/{self.tab}!A1:N", params={"valueRenderOption": "FORMULA"}
-        ).get("values", [])
+        )
+        if response.get("nextPageToken") or response.get("majorDimension", "ROWS") != "ROWS":
+            raise SheetError("Incomplete Sheet read")
+        grid = response.get("values", [])
         if not grid or grid[0] != HEADERS:
             raise SheetError("Expected the LH2 Scout header in row 1")
         for number, cells in enumerate(grid[1:], start=2):
+            if not isinstance(cells, list) or len(cells) > len(HEADERS):
+                raise SheetError("Malformed Sheet row")
             row = [str(value).strip() for value in cells] + [""] * (14 - len(cells))
             yield number, Row(row[13], *row[:3])
 
@@ -126,7 +132,14 @@ class Sheets:
             rows.append(row)
         if updates:
             self._update(updates)
-            rows = [row for _, row in self._rows() if row.company and self._valid_uid(row.uid)]
+            expected = Counter((r.company, r.website, r.country) for r in rows)
+            rows = [row for _, row in self._rows() if row.company]
+            if (
+                Counter((r.company, r.website, r.country) for r in rows) != expected
+                or any(not self._valid_uid(r.uid) for r in rows)
+                or len({r.uid for r in rows}) != len(rows)
+            ):
+                raise SheetError("Sheet changed during row identification")
         return rows
 
     def write(self, row: Row, values: list) -> bool:
