@@ -71,7 +71,10 @@ function ResultsRow({
             {initials(name)}
           </span>
           <div className="min-w-0">
-            <a href={'/?company=' + encodeURIComponent(item.id)} className="company-link inline-flex max-w-full items-center">
+            <a
+              href={'/?company=' + encodeURIComponent(item.id)}
+              className="company-link inline-flex max-w-full items-center"
+            >
               <span className="min-w-0">{name}</span>
               <ChevronRight
                 size={14}
@@ -124,21 +127,15 @@ function FilterBar({ controls: c }: { controls: Controls }) {
           <button
             key={value}
             type="button"
-            aria-label={text}
+            aria-description={
+              value === 'INSUFFICIENT_EVIDENCE' || value === 'Needs review' ? text : undefined
+            }
             aria-pressed={c.fit === value}
             onClick={() => c.setFit(value)}
           >
             <span className="fit-name">{text}</span>
-            {value === 'INSUFFICIENT_EVIDENCE' && (
-              <span className="short-name" aria-hidden>
-                Insufficient
-              </span>
-            )}
-            {value === 'Needs review' && (
-              <span className="short-name" aria-hidden>
-                Review
-              </span>
-            )}
+            {value === 'INSUFFICIENT_EVIDENCE' && <span className="short-name">Insufficient</span>}
+            {value === 'Needs review' && <span className="short-name">Review</span>}
             <span className="fit-count">{count}</span>
           </button>
         )

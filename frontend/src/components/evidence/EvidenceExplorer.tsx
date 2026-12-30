@@ -49,12 +49,12 @@ export function Citations({ ids, sources, onCite }: CitationsProps) {
             key={id}
             type="button"
             className="inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-md bg-(--tint) px-2 py-1 text-left text-xs text-(--accent) hover:underline"
-            aria-label={`Show source ${id} from ${source.publisher}`}
             aria-controls={`source-${id}`}
             data-citation={id}
             onClick={(event) => onCite({ id, trigger: event.currentTarget })}
           >
-            <span className="font-semibold tabular-nums">{id}</span>
+            <span className="sr-only">Show source </span>
+            <span className="font-semibold tabular-nums">{id}</span>{' '}
             <span className="min-w-0">{source.publisher}</span>
           </button>
         )

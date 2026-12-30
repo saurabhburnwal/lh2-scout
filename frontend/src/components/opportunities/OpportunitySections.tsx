@@ -67,7 +67,7 @@ export function FollowUp({ question }: { question: string }) {
         <h4 className="font-semibold">Ask next</h4>
         <button
           type="button"
-          aria-label="Copy question"
+          data-copy-question=""
           onClick={copy}
           className="flex min-h-8 items-center gap-1.5 text-xs font-medium hover:underline"
         >

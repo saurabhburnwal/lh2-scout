@@ -174,7 +174,7 @@ def test_search_sort_and_filter(page, served, records):
     expect(results).to_have_text(sorted(names, reverse=True))
     page.get_by_role("combobox", name="Confidence").select_option(value="MEDIUM")
     expect(results).to_have_count(2)
-    button(page, "Investigate").click()
+    button(page, "Investigate 1").click()
     expect(results).to_have_text([names[2]])
     button(page, "Clear filters").click()
     expect(results).to_have_count(3)
@@ -224,7 +224,10 @@ def test_sheet_deep_link_and_nonzero_primary(page, served, records):
         "async question=>await navigator.clipboard.readText()===question",
         arg=record["opportunities"][2]["follow_up"],
     )
-    selected.locator('[data-citation="E03"]').click()
+    evidence_button = selected.locator('[data-citation="E03"]')
+    publisher = record["evidence"][2]["publisher"]
+    expect(evidence_button).to_have_accessible_name(f"Show source E03 {publisher}")
+    evidence_button.click()
     source = page.locator("#source-E03")
     expect(source).to_have_attribute("data-highlighted", "true")
     expect(source.locator("summary")).to_be_focused()

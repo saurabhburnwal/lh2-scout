@@ -48,7 +48,7 @@ function AssessmentHeader({ company }: { company: CompanyDetail }) {
               if (detail instanceof HTMLDetailsElement) {
                 detail.open = true
                 const question = detail.querySelector<HTMLButtonElement>(
-                  'button[aria-label="Copy question"]',
+                  'button[data-copy-question]',
                 )
                 question?.focus({ preventScroll: true })
                 question?.scrollIntoView({ block: 'center' })
