@@ -39,18 +39,21 @@ export function RunHistory({ data, current }: { data: Workspace; current?: Run }
   const [status, setStatus] = useState('')
   const [ascending, setAscending] = useState(false)
   const latest = (trigger: string) =>
-    current?.trigger === trigger ? current : data.runs.find((r) => r.trigger === trigger)
+    (current?.source ?? current?.trigger) === trigger
+      ? current
+      : data.runs.find((r) => (r.source ?? r.trigger) === trigger)
   const history = current
     ? [current, ...data.history.filter((r) => r.id !== current.id)]
     : data.history
   const rows = history.filter(
-    (run) => (!filter || run.trigger === filter) && (!status || run.status === status),
+    (run) => (!filter || (run.source ?? run.trigger) === filter) && (!status || run.status === status),
   )
   if (ascending) rows.reverse()
   const Arrow = ascending ? ArrowUp : ArrowDown
   return (
     <>
       <div className="latest">
+        <Latest title="Latest external timer run" run={latest('cron-job.org')} />
         <Latest title="Latest manual run" run={latest('workflow_dispatch')} />
         <Latest title="Latest scheduled run" run={latest('schedule')} />
         <Latest title="Last successful schedule" run={data.last_schedule} />
@@ -64,8 +67,8 @@ export function RunHistory({ data, current }: { data: Workspace; current?: Run }
         </div>
         {history.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 pb-3">
-            <div role="group" aria-label="Trigger" className="flex items-center gap-4">
-              {['', 'schedule', 'workflow_dispatch'].map((value) => (
+            <div role="group" aria-label="Trigger" className="flex flex-wrap items-center gap-x-4">
+              {['', 'cron-job.org', 'schedule', 'workflow_dispatch'].map((value) => (
                 <button
                   type="button"
                   key={value}
@@ -113,7 +116,7 @@ export function RunHistory({ data, current }: { data: Workspace; current?: Run }
             {rows.map((run) => (
               <tr key={run.id}>
                 <td>
-                  <div className="font-medium">{label(run.trigger)}</div>
+                  <div className="font-medium">{label(run.source ?? run.trigger)}</div>
                   <RunLink run={run} />
                 </td>
                 <td>

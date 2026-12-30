@@ -36,13 +36,13 @@ export function Activity({ run, scheduled }: { run?: Run; scheduled?: Run | null
       <section className="automation" aria-label="Automation activity">
         <Clock3 className="text-muted" size={17} aria-hidden />
         <span className="font-medium">No workflow runs recorded</span>
-        <span className="text-muted">Waiting for a scheduled or manual scan.</span>
+        <span className="text-muted">Waiting for an automatic or manual scan.</span>
       </section>
     )
   return (
     <section className="automation" aria-label="Automation activity" aria-live="polite">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="font-medium">{label(run.trigger)} run</span>
+        <span className="font-medium">{label(run.source ?? run.trigger)} run</span>
         <RunLink run={run} />
         <RunState run={run} />
         <span className="text-muted">

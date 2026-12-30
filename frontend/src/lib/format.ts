@@ -10,6 +10,7 @@ const labels: Record<string, string> = {
   PROVIDER_ERROR: 'Provider error',
   EVALUATING: 'Evaluating',
   workflow_dispatch: 'Manual',
+  'cron-job.org': 'External timer',
   schedule: 'Scheduled',
 }
 export const label = (value: string) =>

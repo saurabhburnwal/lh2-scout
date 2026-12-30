@@ -1,8 +1,19 @@
 name: Scout pipeline
+run-name: >-
+  Scout · ${{ github.event_name == 'schedule' && 'GitHub schedule' ||
+  inputs.source == 'cron-job.org' && 'cron-job.org' || 'manual' }}
 on:
   schedule:
     - cron: '7-59/15 * * * *'
   workflow_dispatch:
+    inputs:
+      source:
+        description: Dispatch source
+        type: choice
+        default: manual
+        options:
+          - manual
+          - cron-job.org
 permissions:
   contents: read
 concurrency:
@@ -20,6 +31,7 @@ jobs:
       - run: docker build --target worker -t lh2-scout-worker .
       - name: Read, assess and sync
         env:
+          SCOUT_DISPATCH_SOURCE: ${{ inputs.source }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -29,6 +41,6 @@ jobs:
           APP_BASE_URL: ${{ vars.APP_BASE_URL }}
         run: |
           docker run --rm --init --shm-size=1g \
-            -e GITHUB_EVENT_NAME -e GITHUB_RUN_ID -e GITHUB_SHA \
+            -e GITHUB_EVENT_NAME -e GITHUB_RUN_ID -e GITHUB_SHA -e SCOUT_DISPATCH_SOURCE \
             -e DATABASE_URL -e GOOGLE_SERVICE_ACCOUNT_JSON -e GEMINI_API_KEY \
             -e TAVILY_API_KEY -e SHEET_ID -e GEMINI_MODEL -e APP_BASE_URL lh2-scout-worker

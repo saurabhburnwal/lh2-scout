@@ -400,7 +400,7 @@
     display: none;
   }
   .latest {
-    @apply grid grid-cols-3 gap-5 divide-x divide-line rounded-lg border border-line bg-white p-5;
+    @apply grid grid-cols-4 gap-5 divide-x divide-line rounded-lg border border-line bg-white p-5;
   }
   .latest > div:not(:first-child) {
     @apply pl-5;

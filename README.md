@@ -169,7 +169,22 @@ curl --fail --silent --show-error "$APP_BASE_URL/health"
 curl --fail --silent --show-error "$APP_BASE_URL/companies"
 ```
 
-[Push CI](.github/workflows/ci.yml) runs lint, the frontend build, Postgres and browser tests, both Docker builds and a worker Chromium launch. [The pipeline](.github/workflows/pipeline.yml) handles both `workflow_dispatch` and `7,22,37,52 * * * *` UTC. One concurrency group serializes processing. The worker runs on the first attempt of a main-branch job. Request a fresh scan to process eligible pending work.
+[Push CI](.github/workflows/ci.yml) runs lint, the frontend build, Postgres and browser tests, both Docker builds and a worker Chromium launch. [The pipeline](.github/workflows/pipeline.yml) handles both `workflow_dispatch` and `7-59/15 * * * *` UTC. One concurrency group serializes processing. The worker runs on the first attempt of a main-branch job. Request a fresh scan to process eligible pending work.
+
+### External timer
+
+The external timer submits a workflow dispatch to GitHub every 15 minutes. GitHub's native schedule remains available independently. All triggers share the production concurrency group and the same worker reservations. A scan can use search or generation credits if it finds eligible inputs.
+
+1. Create a dedicated fine-grained GitHub token limited to this repository with Actions read and write access. Set an expiry and plan rotation. Keep it separate from the dashboard token and other projects.
+2. Configure a private cron-job.org job to POST to `https://api.github.com/repos/OWNER/REPO/actions/workflows/pipeline.yml/dispatches`, replacing the repository path. Use the following body.
+
+```json
+{"ref":"main","inputs":{"source":"cron-job.org"}}
+```
+
+3. Set the Authorization header to Bearer followed by the token in the scheduler only. Set `Accept` to `application/vnd.github+json`, `Content-Type` to `application/json`, and `X-GitHub-Api-Version` to `2026-03-10`. Keep TLS verification on. Disable redirect following and response storage. Enable failure alerts. A successful dispatch returns HTTP 200 with a run ID. Verify completion separately in Actions and Scout.
+4. Match the GitHub run titled **Scout · cron-job.org** to the worker ID in Run history. The **External timer** label comes from the declared source input. It is a routing label and grants no permissions. The worker stores these runs as `external_cron`. The API preserves `trigger=workflow_dispatch` with `source=cron-job.org`. Ordinary dispatches default to **Manual**. Only native GitHub schedule events update the scheduled-run indicators.
+5. If the timer must be stopped, disable that job in cron-job.org before revoking its dedicated token. Dashboard dispatch and the native GitHub schedule remain separate.
 
 ### 4. Run locally against configured services
 

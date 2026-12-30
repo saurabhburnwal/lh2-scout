@@ -68,6 +68,9 @@ def dashboard(request: Request):
 
 
 def run_summary(row):
+    # Preserve the GitHub event in the public API and expose dispatch provenance separately.
+    if row and row["trigger"] == "external_cron":
+        row = {**row, "trigger": "workflow_dispatch", "source": "cron-job.org"}
     if row and row["id"].isdigit():
         row = {
             **row,
@@ -92,10 +95,10 @@ def companies():
     with connect(web=True) as db:
         rows = db.execute("SELECT * FROM assessments ORDER BY updated_at DESC").fetchall()
         runs = db.execute("""SELECT DISTINCT ON (trigger) * FROM runs
-            WHERE trigger IN ('schedule','workflow_dispatch') ORDER BY trigger, started_at DESC""").fetchall()
+            WHERE trigger IN ('schedule','workflow_dispatch','external_cron') ORDER BY trigger, started_at DESC""").fetchall()
         scheduled = db.execute("""SELECT * FROM runs WHERE trigger='schedule' AND status='complete'
                                  ORDER BY started_at DESC LIMIT 1""").fetchone()
-        history = db.execute("""SELECT * FROM runs WHERE trigger IN ('schedule','workflow_dispatch')
+        history = db.execute("""SELECT * FROM runs WHERE trigger IN ('schedule','workflow_dispatch','external_cron')
                                 ORDER BY started_at DESC LIMIT 40""").fetchall()
         return {
             "companies": [project(a) for a in rows],
@@ -215,17 +218,28 @@ def get_run(run_id: str):
     remote = github("runs/" + run_id)
     if remote.get("path") != ".github/workflows/pipeline.yml":
         raise HTTPException(404, "Not a Scout pipeline run.")
+    event = {"trigger": remote.get("event")}
+    if result:
+        # The worker has already persisted the dispatch source.
+        event = {"trigger": result["trigger"]}
+    elif (
+        remote.get("event") == "workflow_dispatch"
+        and remote.get("display_title") == "Scout · cron-job.org"
+    ):
+        event["source"] = "cron-job.org"
     if remote.get("status") == "completed":
-        return {
-            **(result or {}),
-            "id": run_id,
-            "status": "failed",
-            "stage": "Workflow ended without a final worker update.",
-            "trigger": remote.get("event"),
-        }
-    return result or {
+        return run_summary(
+            {
+                **(result or {}),
+                "id": run_id,
+                "status": "failed",
+                "stage": "Workflow ended without a final worker update.",
+                **event,
+            }
+        )
+    return run_summary(result) or {
         "id": run_id,
         "status": "queued",
-        "trigger": remote.get("event"),
+        **event,
         "stage": "Building worker" if remote.get("status") == "in_progress" else "Queued",
     }

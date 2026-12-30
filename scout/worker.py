@@ -328,10 +328,14 @@ def run(sheets, run_id, trigger, *, discover=discover, transport=None):
 
 def main():
     validate_worker()
+    trigger = os.getenv("GITHUB_EVENT_NAME", "local")
+    # A tagged dispatch is never evidence of GitHub's native scheduler firing.
+    if trigger == "workflow_dispatch" and os.getenv("SCOUT_DISPATCH_SOURCE") == "cron-job.org":
+        trigger = "external_cron"
     stats = run(
         Sheets.from_env(),
         os.getenv("GITHUB_RUN_ID", str(uuid.uuid4())),
-        os.getenv("GITHUB_EVENT_NAME", "local"),
+        trigger,
     )
     print(json.dumps(stats, default=str))
     if stats["status"] == "failed":

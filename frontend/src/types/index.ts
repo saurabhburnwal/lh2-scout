@@ -74,6 +74,7 @@ export interface Run {
   id: string
   url?: string
   trigger: string
+  source?: 'cron-job.org'
   started_at?: string
   ended_at?: string | null
   status: 'running' | 'queued' | 'complete' | 'failed'
