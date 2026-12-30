@@ -6,7 +6,7 @@ LH2 Scout takes company names from Google Sheets, researches public workflows an
 
 **[Open LH2 Scout](https://p01--lh2-scout--bptpx2drc5zq.code.run/)** · [Compare two live PostHog opportunities](https://p01--lh2-scout--bptpx2drc5zq.code.run/?company=72fd1807-db27-432d-9682-0cba26e2807a)
 
-**[React release checks](https://github.com/saurabhburnwal/lh2-scout/actions/runs/52772641609)** passed on 30 December 2026. The [verification notes](#verification-results) distinguish the controlled browser suite from live integration results. Reviewers receive access details privately. Check Run history for confirmed scheduled work.
+**[Latest build and test results](https://github.com/saurabhburnwal/lh2-scout/actions/workflows/ci.yml)** · **[Research runs](https://github.com/saurabhburnwal/lh2-scout/actions/workflows/pipeline.yml)** The [verification notes](#verification-results) distinguish the controlled browser suite from live integration results. Reviewers receive access details privately. Check Run history for confirmed scheduled work.
 
 ## Try it as a reviewer
 
@@ -67,6 +67,12 @@ flowchart LR
 - **Validation.** The response is saved privately before parsing. Strict validation rejects malformed structures, a fourth opportunity, duplicate candidates, invented evidence IDs and missing browser citations. Checks cover quotations, numbers and selected scope conflicts. A person should still compare every claim with its source, especially product limits, retention and rights.
 - **Persistence.** [Five tables](scout/schema.sql) hold runs, row mappings, assessments, model attempts and evidence. The ordered JSONB array and pending row mapping are durable before sync. The [Sheets client](scout/sheets.py) re-finds the UUID in hidden column N and compares the inputs before updating D–M as literal values. Concurrent edits between the final read and write remain a narrow race.
 - **Delivery.** [FastAPI](scout/web.py) serves the [React and TypeScript workspace](frontend/src/) and reads from Postgres. TanStack Query refreshes the list and polls an active run. The worker runs independently of the web process, so a cold or unavailable dashboard does not prevent scheduled research and Sheet updates.
+
+### How Scout selects and checks sources
+
+With just two browser documents per company, Scout gives official documentation and in-page disclosures priority over general navigation. A click must reveal a new passage. If the document reloads during inspection, Scout reads the replacement before choosing a control. On a partner page covering several vendors, Scout only keeps passages that name the company being researched.
+
+One Gemini response covers all candidate datasets. The response schema lists the available evidence IDs and asks for a browser observation tied to one candidate or the abstention. Each opportunity must cite its own facts. A citation in the rationale cannot borrow another candidate's source, even when both datasets belong to the same company. Scout checks explicit claims about rights and retention against the cited passages. A question about permission can remain open. These text checks cannot establish permission to reuse data.
 
 ### Frontend and routing
 
@@ -232,13 +238,15 @@ Both protected routes share a per-process limit of 15 attempts per minute. Dispa
 
 | Check | Observed on 30 December 2026 |
 | --- | --- |
-| Push CI | [Run 52772641609](https://github.com/saurabhburnwal/lh2-scout/actions/runs/52772641609) passed at [`3f1ee41`](https://github.com/saurabhburnwal/lh2-scout/commit/3f1ee41808967910f0bb646426fab5ce6c729187). All 169 tests passed in CI and on a fresh local clone. Both Docker targets built and worker Chromium launched. |
-| Controlled tests | The local React suite passed all 169 tests with zero skips, including five existing dashboard tests and 23 new frontend browser cases. Fixture A used one counted test request and preserved three opportunities through Postgres, API and browser, with a count of three on one simulated Sheet row. |
+| Push CI | [Run 52810024793](https://github.com/saurabhburnwal/lh2-scout/actions/runs/52810024793) passed 175 tests on `f80c993` before the discovery and citation changes. [Check the latest push](https://github.com/saurabhburnwal/lh2-scout/actions/workflows/ci.yml) for the current result. |
+| Controlled tests | Fixture A uses one counted test request and preserves three opportunities through Postgres, the API and the browser, with a count of three on one simulated Sheet row. A separate test rejects a citation borrowed from another opportunity, persists the failure and verifies a rerun makes no additional model request or Sheet write. |
+| Live public pages, collection only | With search and inference disabled, Chromium revealed passages on Datadog, GitLab and Zendesk within the two-document browser limit. This check did not establish independent corroboration or generate new verdicts. |
+| Dashboard dispatch | [First run](https://github.com/saurabhburnwal/lh2-scout/actions/runs/52776073649) synced two rows including one collection failure. Mixpanel produced one opportunity from one request. The [overlapping run](https://github.com/saurabhburnwal/lh2-scout/actions/runs/52776247650) skipped all seven rows with zero additional requests or writes. Both runs were manual. |
 | Live integrations, locally served | Postman produced one Investigate recommendation at Medium confidence from one provider request. A fresh Postgres read, API, rendered detail and authenticated Sheet agreed. An unchanged two-row rerun skipped both rows with zero new generation attempts and zero writes. |
 | Northflank dashboard and live integrations | A local production Docker worker processed PostHog and Twilio at `3f1ee41` with real public pages, Gemini, Neon and authenticated Sheets. Two HTTP generation attempts were measured, one per fresh company. PostHog produced two separately cited opportunities. Twilio returned a supported abstention. All ten output fields per row matched the saved assessments, and both opportunities were verified in the deployed API and browser. |
 | Unchanged inputs | A separate four-row integration synced Amplitude, Datadog, Postman and Intercom. Its immediate rerun skipped all four with zero additional model requests and zero Sheet writes. |
 | Failure isolation | BrowserStack's live reply lacked a browser citation and was rejected. Sentry, HubSpot, Stripe and Atlassian each received a provider HTTP 503. No generation was retried. Zendesk and GitLab lacked a qualifying browser passage and used zero model requests. Intercom produced a low-confidence abstention. All nine authenticated test rows matched their database, API and UI results. |
 
-The integration rows above came from local worker containers. Check [the research workflow](https://github.com/saurabhburnwal/lh2-scout/actions/workflows/pipeline.yml) for actual dispatch and schedule outcomes. The first manual attempt was cancelled during the build before Sheet access to move the workbook ID into Actions secrets.
+The earlier Postman, PostHog, Twilio and failure-isolation trials used local worker containers. Check [the research workflow](https://github.com/saurabhburnwal/lh2-scout/actions/workflows/pipeline.yml) for actual dispatch and schedule outcomes. The first manual attempt was cancelled during the build before Sheet access to move the workbook ID into Actions secrets.
 
 **Next improvement.** Add a review queue for disputed claims and unclear data rights. A reviewer could record exactly which cited statement needs confirmation and carry that question into outreach while preserving the original assessment and request history.

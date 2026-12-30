@@ -30,6 +30,7 @@ class Budget:
     searches: int = 0
     failures: list[str] = field(default_factory=list)
     search_available: bool = True
+    retry_after: float = 0
     limited_until: dict[str, float] = field(default_factory=dict)
 
     def remaining(self) -> float:
@@ -84,6 +85,7 @@ def search(query: str, budget: Budget, *, exclude: str = "") -> list[str]:
             delay = retry_seconds(response.headers.get("Retry-After"))
             if response.status_code == 429 and (attempt or delay > 3):
                 budget.search_available = False
+                budget.retry_after = max(budget.retry_after, min(delay, 86400))
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             budget.failures.append("Search failed")
             delay = 1.0

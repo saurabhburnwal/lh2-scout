@@ -177,6 +177,7 @@ def fetch(
         if result.status in (429, 502, 503, 504):
             delay = max(0.25, retry_seconds(result.retry_after))
             budget.limited_until[host] = monotonic() + delay
+            budget.retry_after = max(budget.retry_after, min(delay, 86400))
             if not asset and not retried and delay <= min(3, budget.remaining()):
                 budget.failures.append(f"Source HTTP {result.status}")
                 retried = True

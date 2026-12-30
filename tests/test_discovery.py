@@ -361,3 +361,263 @@ def test_v04_browser_fallback_to_discovered_documentation(sites):
     assert result["evidence"][0]["passage"] == REVEAL
     assert result["evidence"][0]["method"] == "playwright"
     assert "No usable public interaction" in result["failures"]
+
+
+def test_search_only_docs_delayed_reveal_precedes_irrelevant_navigation(sites):
+    docs = "https://docs.juniper-testworks.com/events/export"
+    sites.leads = [HOME + "features", docs]
+    sites.docs[HOME] = TITLE + BODY + '<a href="/features">Product features</a>'
+    sites.docs[HOME + "features"] = TITLE + BODY
+    sites.docs[docs] = (
+        TITLE
+        + f"""<main>Loading</main>
+    <button onclick="this.remove();document.querySelector('main').innerText='Please wait';
+    setTimeout(()=>document.querySelector('main').innerText='{REVEAL}',400)">Show event details</button>
+    <a href="/reports">Workflow reports</a>"""
+    )
+    result = discover("Juniper Testworks", HOME)
+    assert result["status"] == "ELIGIBLE"
+    assert result["browser_visits"] == 1 and result["visits"] == 3 and result["searches"] == 3
+    first = result["evidence"][0]
+    assert first["passage"] == REVEAL and first["url"] == docs
+    assert first["interaction"] == "Clicked “Show event details”"
+
+
+def test_search_docs_redirect_charges_both_documents(sites):
+    docs = HOME + "docs/records"
+    sites.docs[HOME] = TITLE + BODY
+    sites.leads = [docs]
+    sites.docs[docs] = Document(docs, b"", "text/html", 302, "/exports")
+    sites.docs[HOME + "exports"] = TITLE + BUTTON + "<main></main>"
+    result = discover("Juniper Testworks", HOME)
+    assert result["browser_visits"] == 2 and result["visits"] <= 4
+    assert result["evidence"][0]["url"] == HOME + "exports"
+    assert result["evidence"][0]["method"] == "playwright"
+
+
+@pytest.mark.parametrize(
+    "control,reason",
+    [
+        ("", "Missing controls"),
+        ("<button>Show details</button>", "No new text"),
+        ("<button onclick=\"this.innerText='Done'\">Show details</button>", "Rejected content"),
+    ],
+)
+def test_specific_click_diagnostics(sites, control, reason):
+    sites.docs[HOME] = TITLE + BODY + control
+    result = discover("Juniper Testworks", HOME)
+    assert result["status"] == "COLLECTION_INCOMPLETE"
+    assert reason in result["failures"] and result["stage"] == "browser"
+
+
+def test_directory_is_not_independent_evidence(sites):
+    sites.docs[HOME] = TITLE + "<main></main>" + BUTTON
+    sites.leads = [OTHER]
+    sites.docs[OTHER] = (
+        TITLE
+        + f'<main>Partner directory<p>{TICKETS}</p><a href="{HOME}">Juniper Testworks</a></main>'
+    )
+    result = discover("Juniper Testworks", HOME)
+    assert result["status"] == "INSUFFICIENT_EVIDENCE" and len(result["evidence"]) == 1
+
+
+def test_remount_controls_and_reject_unverified_history(sites):
+    sites.docs[HOME] = (
+        TITLE
+        + BODY
+        + f"""<button onclick="this.outerHTML=\x60<button onclick='document.querySelector(&quot;main&quot;).innerText=&quot;{REVEAL}&quot;'>Expand workflow</button>\x60">Show details</button>"""
+    )
+    success = discover("Juniper Testworks", HOME)
+    assert success["status"] == "ELIGIBLE"
+    assert success["evidence"][0]["interaction"] == "Clicked “Expand workflow”"
+    sites.docs[HOME] = (
+        TITLE
+        + BODY
+        + f"""<button onclick="history.pushState({{}}, '', '/forged'); document.querySelector('main').innerText='{REVEAL}'">Show details</button>"""
+    )
+    rejected = discover("Juniper Testworks", HOME)
+    assert (
+        rejected["status"] == "COLLECTION_INCOMPLETE"
+        and "Unverified destination" in rejected["failures"]
+    )
+
+
+def test_unrelated_inline_change_does_not_reveal_existing_paragraph(sites):
+    sites.docs[HOME] = (
+        TITLE
+        + BODY
+        + """<button onclick="document.querySelector('p').append(' Loading.')">Show details</button>"""
+    )
+    result = discover("Juniper Testworks", HOME)
+    assert result["status"] == "COLLECTION_INCOMPLETE"
+    assert not any(e["method"] == "playwright" for e in result["evidence"])
+
+
+def test_search_rotation_and_exhausted_redirect_budget(sites):
+    sites.docs[HOME] = TITLE + BODY
+    sites.leads = [HOME + "docs/logs", HOME + "docs/exports"]
+    sites.docs[HOME + "docs/logs"] = Document(HOME + "docs/logs", b"", "text/html", 302, "/one")
+    sites.docs[HOME + "one"] = Document(HOME + "one", b"", "text/html", 302, "/two")
+    sites.docs[HOME + "two"] = TITLE + BODY
+    sites.docs[HOME + "docs/exports"] = TITLE + "<main></main>" + BUTTON
+    first = discover("Juniper Testworks", HOME)
+    assert first["status"] == "COLLECTION_INCOMPLETE"
+    assert first["browser_visits"] == 2 and "Browser budget exhausted" in first["failures"]
+    second = discover("Juniper Testworks", HOME, retry=1)
+    assert second["status"] == "ELIGIBLE" and second["browser_visits"] == 1
+    assert all(r["visits"] <= 8 and r["searches"] <= 4 for r in (first, second))
+
+
+@pytest.mark.parametrize("tag", ["div", "a href='#panel'"])
+def test_accessible_documentation_tabs_reveal_browser_evidence(sites, tag):
+    sites.docs[HOME] = (
+        TITLE
+        + BODY
+        + f"""
+        <div role="tablist">
+          <{tag} role="tab" aria-selected="true" aria-controls="summary">Overview</{tag.split()[0]}>
+          <{tag} role="tab" aria-selected="false" aria-controls="panel"
+            onclick="if(event.isTrusted) document.querySelector('#panel').hidden=false">
+            Session logs</{tag.split()[0]}>
+        </div>
+        <section hidden id="panel">{REVEAL}</section>"""
+    )
+    result = discover("Juniper Testworks", HOME)
+    assert result["status"] == "ELIGIBLE"
+    assert result["browser_visits"] == 1
+    item = result["evidence"][0]
+    assert (item["method"], item["passage"], item["interaction"]) == (
+        "playwright",
+        REVEAL,
+        "Clicked “Session logs”",
+    )
+
+
+@pytest.mark.parametrize("attribute", ["aria-disabled='true'", "aria-selected='true'", "inert"])
+def test_inactive_or_already_selected_tab_is_never_used(sites, attribute):
+    sites.docs[HOME] = (
+        TITLE
+        + BODY
+        + f"""
+        <button role="tab" {attribute} aria-controls="panel"
+          onclick="document.querySelector('#panel').hidden=false">Session details</button>
+        <section hidden id="panel">{REVEAL}</section>"""
+    )
+    result = discover("Juniper Testworks", HOME)
+    assert result["status"] == "COLLECTION_INCOMPLETE"
+    assert not any(row["interaction"] for row in result["evidence"])
+
+
+def test_partner_passages_stay_with_the_verified_organization(sites):
+    unrelated = "Other Tools stores and exports customer support tickets, logs and training data for 30 days under a separate license."
+    sites.docs[OTHER] = (
+        f"<title>Juniper Testworks partner</title><main><p>{unrelated}</p>"
+        f"<p>{LAB}</p><a href='{HOME}'>Partner</a></main>"
+    )
+    sites.leads = [OTHER]
+    result = discover("Juniper Testworks", HOME)
+    assert result["status"] == "ELIGIBLE"
+    partner = [e["passage"] for e in result["evidence"] if e["publisher"] == "lab-signal.org"]
+    assert partner == [LAB]
+
+
+def test_slogan_alone_does_not_satisfy_browser_requirement(sites):
+    sites.docs[HOME + "session-insight"] = (
+        "Our data represents truth and helps users make faster decisions with confidence."
+    )
+    result = discover("Juniper Testworks", HOME)
+    assert result["status"] == "COLLECTION_INCOMPLETE"
+    assert not any(row["method"] == "playwright" for row in result["evidence"])
+
+
+def test_controls_refresh_after_real_document_replacement(sites, monkeypatch):
+    from scout.discovery import pages
+
+    # Force a verified second document between the initial body read and control
+    # enumeration. A stale element handle belongs to the old execution context.
+    sites.docs[HOME] = TITLE + BODY + "<button>Show workflow</button>"
+    sites.docs[HOME + "new"] = (
+        TITLE
+        + "<main><p>"
+        + TICKETS
+        + "</p></main>"
+        + f"""<button onclick="if(event.isTrusted) document.querySelector('main').innerText='{REVEAL}'">Show details</button>"""
+    )
+    original = pages._controls
+
+    def new_document(page, publisher, tried):
+        if page.url == HOME:
+            old = page.locator("button").element_handle()
+            page.goto(HOME + "new", wait_until="domcontentloaded")
+            old.evaluate("el => el.innerText")
+        return original(page, publisher, tried)
+
+    monkeypatch.setattr(pages, "_controls", new_document)
+    result = discover("Juniper Testworks", HOME)
+    assert result["status"] == "ELIGIBLE"
+    assert result["browser_visits"] == 2
+    shown = [e for e in result["evidence"] if e["method"] == "playwright"]
+    assert len(shown) == 1
+    assert shown[0]["passage"] == REVEAL and shown[0]["url"] == HOME + "new"
+    assert shown[0]["interaction"] == "Clicked “Show details”"
+
+
+def test_disclosure_precedes_media_and_global_navigation(sites):
+    sites.docs[HOME] = (
+        TITLE
+        + BODY
+        + f"""
+        <nav>
+          <button onclick="document.body.innerText='Media'">Play analytics video</button>
+          <button onclick="document.body.innerText='Menu'">Platform</button>
+        </nav>
+        <details><summary>Show details</summary><p>{REVEAL}</p></details>"""
+    )
+    result = discover("Juniper Testworks", HOME)
+    assert result["status"] == "ELIGIBLE"
+    assert result["evidence"][0]["passage"] == REVEAL
+    assert result["evidence"][0]["interaction"] == "Clicked “Show details”"
+    assert result["browser_visits"] == 1
+
+
+def test_partial_brand_match_does_not_admit_a_different_partner(sites):
+    sites.docs[OTHER] = (
+        "<title>Juniper Testworks integration</title><main>"
+        "<p>ProjectJuniper TestworksX exports all customer session logs for training.</p>"
+        f"<a href='{HOME}'>Juniper Testworks</a></main>"
+    )
+    sites.leads = [OTHER]
+    result = discover("Juniper Testworks", HOME)
+    assert result["status"] == "ELIGIBLE"
+    assert all(e["publisher"] == "juniper-testworks.com" for e in result["evidence"])
+    assert "Could not corroborate identity with another publisher" in result["failures"]
+
+
+def test_official_documentation_root_survives_link_ranking(sites):
+    docs = "https://docs.juniper-testworks.com/"
+    sites.docs[HOME] = (
+        TITLE
+        + BODY
+        + (
+            f'<a href="{docs}">Documentation</a>'
+            '<a href="/blog/">News</a>'
+            '<a href="/solutions/continuous-integration/">Solutions</a>'
+        )
+    )
+    sites.docs[HOME + "blog/"] = TITLE + "<main>News</main>"
+    sites.docs[HOME + "solutions/continuous-integration/"] = TITLE + BODY
+    sites.docs[docs] = TITLE + '<a href="/guides/sessions">Session records</a>'
+    sites.docs[docs + "guides/sessions"] = TITLE + f"<main>{REVEAL}</main>"
+    result = discover("Juniper Testworks", HOME)
+    assert result["status"] == "ELIGIBLE"
+    assert result["browser_visits"] == 2 and result["visits"] <= 8
+    assert result["evidence"][0]["url"] == docs + "guides/sessions"
+    assert result["evidence"][0]["passage"] == REVEAL
+    assert result["evidence"][0]["interaction"] == "Clicked “Session records”"
+
+
+def test_blog_does_not_get_ranked_as_log_documentation():
+    from scout.discovery.pages import rank
+
+    assert rank("", HOME + "blog/") == 0
+    assert rank("Platform", HOME + "catalog/") < rank("Platform", HOME + "logs/")

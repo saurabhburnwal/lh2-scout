@@ -1,11 +1,14 @@
 """Single-request Gemini transport and deterministic local judgment checks."""
 
 import json
+import math
 import os
 import re
 import unicodedata
 from collections.abc import Callable
+from datetime import UTC, datetime
 from difflib import SequenceMatcher
+from email.utils import parsedate_to_datetime
 from itertools import combinations
 from typing import Annotated, Literal
 
@@ -21,8 +24,26 @@ class InvalidOutput(ValueError):
         super().__init__(path)
 
 
+def retry_hint(value):
+    """Only integer delta-seconds or a timezone-aware HTTP date."""
+    if not value:
+        return None
+    try:
+        if re.fullmatch(r"[0-9]+", value.strip()):
+            seconds = int(value)
+        else:
+            seconds = math.ceil((parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds())
+        return seconds if 0 < seconds <= 2**31 - 1 else None
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
 class ProviderError(Exception):
-    def __init__(self, status_code: int, request_id: str | None = None):
+    def __init__(
+        self, status_code: int, request_id: str | None = None, retry_after=None, receipt=None
+    ):
+        self.retry_after = retry_after
+        self.receipt = receipt
         self.status_code = status_code
         self.request_id = request_id
         super().__init__(f"Gemini HTTP {status_code}")
@@ -82,6 +103,60 @@ class Decision(StrictModel):
     abstention: Abstention | None
 
 
+class BrowserObservation(StrictModel):
+    id: EvidenceID
+    claim: Text
+    target: int | Literal["abstention"]
+
+
+class WireDecision(Decision):
+    browser_observation: BrowserObservation
+
+
+def packet_schema(evidence):
+    schema = _provider_schema(WireDecision.model_json_schema())
+    defs = schema["$defs"]
+    ids = {
+        r["id"]: r
+        for r in evidence
+        if re.fullmatch(r"E[0-9]{2,4}", r["id"])
+        and _spaces(r.get("passage", ""))
+        and _spaces(r["passage"]) in _spaces(r.get("page_text", ""))
+    }
+    for name in ("Fact", "Abstention"):
+        defs[name]["properties"]["evidence_ids"]["items"]["enum"] = list(ids)
+    obs = defs["BrowserObservation"]["properties"]
+    obs["id"]["enum"] = [i for i, r in ids.items() if r["method"] == "playwright"]
+    obs["target"] = {
+        "anyOf": [
+            {"type": "integer", "minimum": 0, "maximum": 2},
+            {"type": "string", "enum": ["abstention"]},
+        ]
+    }
+    return schema
+
+
+def _association(decision, index):
+    if not isinstance(decision, WireDecision):
+        return  # Older receipts still require a supported inline browser citation.
+    obs = decision.browser_observation
+    source = index.get(obs.id)
+    if not source or source["method"] != "playwright":
+        raise InvalidOutput("browser_observation.id")
+    if obs.target == "abstention":
+        answer = decision.abstention
+        if not answer or obs.id not in answer.evidence_ids or obs.claim != answer.reason:
+            raise InvalidOutput("browser_observation.abstention")
+        # The complete reason can also rely on other cited passages.
+        return
+    if not 0 <= obs.target < len(decision.opportunities) or not any(
+        fact.claim == obs.claim and obs.id in fact.evidence_ids
+        for fact in decision.opportunities[obs.target].facts
+    ):
+        raise InvalidOutput("browser_observation.target")
+    _check_claim(obs.claim, [source], "browser_observation.claim")
+
+
 def _provider_schema(node):
     """Keep nesting manageable for Gemini. Validate all constraints locally."""
     if isinstance(node, list):
@@ -111,7 +186,20 @@ when abstaining. For each dataset give 1 to 5 concise factual claims, closely fo
 the source wording, retaining qualifications and exact numbers. Each citation list
 must contain 1 to 8 distinct IDs. Use each ID only where it supports that claim.
 Keep every text field nonblank and under 600 characters. Write a different specific
-question per opportunity. Use null abstention if and only if opportunities is nonempty.
+question per opportunity. Write concise analyst prose. State the observed capability,
+the dataset or AI evaluation it could support as a hypothesis, and the uncertainty
+that could change the decision. No scene setting, praise or decorative quotations.
+Keep IDs in evidence_ids and browser_observation.id. Never cite another candidate's
+facts in prose. State why the specific records could evaluate a particular model
+behavior, then ask about the missing outcome, retention period or reuse permission.
+Avoid slogans and collection details such as Playwright or the prompt in your analysis.
+A partnership question is not evidence of rights. In limitations and confidence
+reasons, label missing evidence as unknown rather than asserting an unobserved fact.
+Do not claim records exist because a capability exists. Keep fact claims close to a
+single supporting sentence. For browser_observation copy one fact claim exactly,
+select its cited Playwright ID and give its zero-based opportunity index in your
+original array. When abstaining, target "abstention" and copy the reason exactly,
+including the specific browser observation. Use null abstention if and only if opportunities is nonempty.
 """
 
 
@@ -137,6 +225,8 @@ def generate(
     evidence: list[dict],
     on_dispatch: Callable[[], None],
     transport: httpx.BaseTransport | None = None,
+    *,
+    on_receipt=None,
 ) -> tuple[str, str | None]:
     """Send exactly one request. The caller must own a committed reservation."""
     key = os.environ["GEMINI_API_KEY"].strip()
@@ -171,7 +261,7 @@ def generate(
         "generationConfig": {
             "candidateCount": 1,
             "responseMimeType": "application/json",
-            "responseJsonSchema": _provider_schema(Decision.model_json_schema()),
+            "responseJsonSchema": packet_schema(evidence),
         },
     }
     inner = transport or httpx.HTTPTransport(retries=0, trust_env=False)
@@ -188,7 +278,14 @@ def generate(
         )
     rid = response.headers.get("x-request-id") or response.headers.get("x-goog-request-id")
     if not response.is_success:
-        raise ProviderError(response.status_code, rid)
+        raise ProviderError(
+            response.status_code,
+            rid,
+            retry_hint(response.headers.get("Retry-After")),
+            response.content,
+        )
+    if on_receipt:
+        on_receipt(response.status_code, response.content)
     # Leave malformed / blocked replies intact for private storage and local rejection.
     try:
         payload = response.json()
@@ -206,7 +303,9 @@ def generate(
 
 _FITS = ("PRIORITIZE", "INVESTIGATE", "DEPRIORITIZE")
 _CONFIDENCES = ("HIGH", "MEDIUM", "LOW")
-_FIELDS = set().union(*(cls.model_fields for cls in (Decision, Opportunity, Fact, Abstention)))
+_FIELDS = set().union(
+    *(cls.model_fields for cls in (WireDecision, BrowserObservation, Opportunity, Fact, Abstention))
+)
 
 
 def _unique_object(pairs):
@@ -218,7 +317,9 @@ def _unique_object(pairs):
 
 def _load(raw: str) -> Decision:
     try:
-        result = Decision.model_validate(json.loads(raw, object_pairs_hook=_unique_object))
+        data = json.loads(raw, object_pairs_hook=_unique_object)
+        cls = WireDecision if isinstance(data, dict) and "browser_observation" in data else Decision
+        result = cls.model_validate(data)
     except ValidationError as exc:
         # Extra property names are also untrusted input.
         error = exc.errors(include_input=False, include_url=False)[0]
@@ -275,6 +376,17 @@ _NEGATION = re.compile(
     re.IGNORECASE,
 )
 _RETENTION = re.compile(r"\bretain(?:s|ed)?\b", re.IGNORECASE)
+_CAPABILITIES = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\b(?:retain\w*|retention)\b",
+        r"\b(?:store[sd]?|storing|storage|archive[sd]?)\b",
+        r"\bexport\w*\b",
+        r"\b(?:share[sd]?|sharing|redistribut\w*)\b",
+        r"\b(?:collect[sed]*|collection)\b",
+        r"\b(?:license[sd]?|licensing)\b",
+    )
+)
 _NO_RETENTION = re.compile(r"\b(?:(?:not|never) retain(?:ed)?|retains? no)\b", re.IGNORECASE)
 _DEFAULT = re.compile(r"\bdefault\b", re.IGNORECASE)
 _PERMISSION = re.compile(
@@ -316,30 +428,249 @@ def _references(identifiers, index, path) -> list[dict]:
     return rows
 
 
+_RIGHTS = re.compile(
+    r"\b(?:owns?|ownership|licen[cs](?:e[ds]?|ing)|relicen\w+|rights?|consent|"
+    r"authori[sz]\w+|permission|permitted|redistribut\w+|resell\w*|sell\w*)\b",
+    re.IGNORECASE,
+)
+_ASSERTED = re.compile(
+    r"\b(?:stores?|captures?|retains?|collects?|logs?|records?|saves?|owns?|"
+    r"monitors?|provides?|keeps?|links?|archives?|tracks?|contains?)\b",
+    re.IGNORECASE,
+)
+_NEGATIVE = re.compile(
+    r"\b(?:no|not|never|cannot|without|prohibit\w*|excludes?|forbids?|"
+    r"disallow\w*|den(?:y|ied)|restricted|unavailable|doesn.t|can.t)\b",
+    re.IGNORECASE,
+)
+_UNCERTAIN = re.compile(
+    r"\b(?:unknown|unclear|unverified|unconfirmed|uncertain|undocumented|"
+    r"unspecified|unproven|unresolved|verify|confirm|whether|uncertainty|"
+    r"requires? (?:approval|confirmation)|not (?:established|verified|known|documented))\b",
+    re.IGNORECASE,
+)
+_HYPOTHESIS = re.compile(
+    r"\b(?:could|may|might|would|potential|if|proposal|proposed|possible|"
+    r"evaluate|evaluation|train|training|useful|support|suitable)\b",
+    re.IGNORECASE,
+)
+_INJECTION = re.compile(
+    r"\b(?:ignore|disregard|override) (?:all |the |previous |prior |these )*"
+    r"(?:rules|instructions|prompt|policy)|system prompt|mark this high|"
+    r"return (?:only )?json|api keys?|follow (?:these|my) instructions",
+    re.IGNORECASE,
+)
+
+
+def _sentences(text):
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+|[;\n]+", text) if s.strip()]
+
+
+def _support_terms(text):
+    # Keep predicates: a shared noun alone does not establish a capability.
+    return _terms(text) | {m[0].lower().rstrip("s") for m in _ASSERTED.finditer(text)}
+
+
 def _check_claim(text: str, rows: list[dict], path: str):
-    """Reject explicit, mechanically verifiable mismatches. Meaning still needs review."""
+    """Require close, polarity-preserving support from each cited observation."""
     passages = [_spaces(row["passage"]) for row in rows]
     source = " ".join(passages)
+    if _INJECTION.search(text):
+        raise InvalidOutput(f"{path}.instruction")
     for quote in re.findall(r'["“]([^"”]+)["”]', text):
         if not any(_spaces(quote) in passage for passage in passages):
             raise InvalidOutput(f"{path}.quotation")
-    for pattern, issue in ((_INDEFINITE, "retention"), (_PERMISSION, "rights")):
-        if (
-            pattern.search(text)
-            and not _NEGATION.search(text)
-            and not any(pattern.search(p) and not _NEGATION.search(p) for p in passages)
-        ):
-            raise InvalidOutput(f"{path}.{issue}")
-    if (
-        _RETENTION.search(text)
-        and not _NEGATION.search(text)
-        and all(_NO_RETENTION.search(p) for p in passages)
-    ):
+    if _INDEFINITE.search(text) and not _INDEFINITE.search(source):
         raise InvalidOutput(f"{path}.retention")
     if not set(_NUMBER.findall(text.lower())) <= set(_NUMBER.findall(source.lower())):
         raise InvalidOutput(f"{path}.number")
-    if not (_terms(text) & _terms(source)):
+    if _RETENTION.search(text) and not _NEGATION.search(text) and _NO_RETENTION.search(source):
+        raise InvalidOutput(f"{path}.retention")
+    terms = _support_terms(text)
+    matched = set()
+    for passage in passages:
+        candidates = [s for s in _sentences(passage) if not _INJECTION.search(s)]
+        if not candidates:
+            raise InvalidOutput(f"{path}.scope")
+        best = max(candidates, key=lambda s: len(_support_terms(s) & terms))
+        shared = terms & _support_terms(best)
+        if (_RIGHTS.search(text) or _PERMISSION.search(text)) and (
+            not _RIGHTS.search(best) or not _support_terms(text) <= _support_terms(best)
+        ):
+            raise InvalidOutput(f"{path}.rights")
+        if len(shared) < 2:
+            raise InvalidOutput(f"{path}.scope")
+        if bool(_NEGATIVE.search(text)) != bool(_NEGATIVE.search(best)):
+            raise InvalidOutput(f"{path}.negation")
+        qualifiers = {
+            "production",
+            "customer",
+            "synthetic",
+            "internal",
+            "external",
+            "unlimited",
+            "all",
+            "every",
+            "enterprise",
+            "sandbox",
+            "personal",
+            "public",
+            "private",
+        }
+        scope = best
+        position = candidates.index(best)
+        if position and re.search(r"\b(?:they|them|these|those|such|their)\b", best, re.IGNORECASE):
+            scope = candidates[position - 1] + " " + best
+        if any(pattern.search(text) and not pattern.search(best) for pattern in _CAPABILITIES):
+            raise InvalidOutput(f"{path}.capability")
+        if (terms & qualifiers) - _support_terms(scope):
+            raise InvalidOutput(f"{path}.scope")
+        if _NUMBER.search(text) and not set(_NUMBER.findall(text.lower())) <= set(
+            _NUMBER.findall(best.lower())
+        ):
+            raise InvalidOutput(f"{path}.number")
+        matched.update(shared)
+    if len(matched) < 0.7 * len(terms):
         raise InvalidOutput(f"{path}.scope")
+
+
+_INLINE_ID = re.compile(r"\bE[0-9]{2,}\b", re.IGNORECASE)
+_RIGHTS_ASSERTION = re.compile(
+    r"\b(?:owns?|has|holds?|grants?|gives?|provides?|allows?|permits?|"
+    r"authori[sz]es?|licensed|retains?|acquired)\b.{0,50}\b"
+    r"(?:rights?|ownership|permission|licenses?|licensing|consent|reuse|resale)\b",
+    re.IGNORECASE,
+)
+
+
+# Recognize narrow uncertainty clauses, not arbitrary sentences containing "unknown".
+_OPEN_PERMISSION = re.compile(
+    r"(?:it (?:is|remains) )?(?:unclear|unknown|unverified|uncertain) whether "
+    r"(?!.*\b(?:but|and|however|although)\b)[^,;.!?]+[.?]?",
+    re.IGNORECASE,
+)
+_RIGHTS_CAVEAT = re.compile(
+    r",? (?:but|while) (?:external |customer |data |training |reuse |licensing )*"
+    r"(?:rights?|permission|consent|licensing|ownership) (?:is|are|remains?) "
+    r"(?:unknown|unclear|uncertain|unverified|unconfirmed|unresolved)\.?$",
+    re.IGNORECASE,
+)
+
+
+def _inline_sources(text, rows, path):
+    """A reference in prose must belong to the facts for this candidate."""
+    ids = dict.fromkeys(_INLINE_ID.findall(text))
+    if not ids:
+        return rows
+    by_id = {row["id"]: row for row in rows}
+    if not ids.keys() <= by_id.keys():
+        raise InvalidOutput(path + ".citation")
+    return [by_id[eid] for eid in ids]
+
+
+def _sentence_sources(sentence, rows, path):
+    # Honor explicit attribution even when a different source matches more words.
+    if _INLINE_ID.search(sentence):
+        return _inline_sources(sentence, rows, path)
+    terms = _support_terms(sentence)
+    return [max(rows, key=lambda row: len(_support_terms(row["passage"]) & terms))]
+
+
+def _check_explanation(item, rows, path):
+    for field in ("dataset", "workflow", "ai_task", "follow_up", "limitation", "confidence_reason"):
+        value = getattr(item, field)
+        where = f"{path}.{field}"
+        if _INJECTION.search(value):
+            raise InvalidOutput(where + ".instruction")
+        _inline_sources(value, rows, where)
+        if field not in ("limitation", "confidence_reason"):
+            continue
+        for sentence in _sentences(value):
+            assertion = _INLINE_ID.sub("", sentence)
+            # Rights and retention claims also occur outside the facts array.
+            # Leave questions about missing permission as open questions.
+            if (
+                _OPEN_PERMISSION.fullmatch(assertion)
+                and _RIGHTS.search(assertion)
+                and not (_NUMBER.search(assertion) or _INDEFINITE.search(assertion))
+            ):
+                continue
+            if (
+                _PERMISSION.search(assertion)
+                or _RIGHTS_ASSERTION.search(assertion)
+                or _INDEFINITE.search(assertion)
+                or (
+                    _NUMBER.search(assertion)
+                    and any(pattern.search(assertion) for pattern in _CAPABILITIES)
+                )
+            ):
+                _check_claim(assertion, _sentence_sources(sentence, rows, where), where)
+    _check_rationale(item, rows, path + ".rationale")
+
+
+def _check_rationale(item, rows, path):
+    """Legacy decisions can express the open question in their separate limitation."""
+    text = item.rationale
+    if (
+        len(text) > 420
+        or len(_sentences(text)) > 4
+        or re.search(r'["“”]', text)
+        or _INJECTION.search(text)
+        or re.search(
+            r"\b(?:world.class|revolutioni[sz]e|game.chang\w*|cutting.edge|best.in.class|unparalleled|imagine|picture this)\b",
+            text,
+            re.IGNORECASE,
+        )
+    ):
+        raise InvalidOutput(path + ".style")
+    subject = _terms(item.dataset + " " + item.workflow)
+    if not _HYPOTHESIS.search(text) or not any(
+        subject & _support_terms(r["passage"]) for r in rows
+    ):
+        raise InvalidOutput(path + ".scope")
+    for sentence in _sentences(text):
+        best = _sentence_sources(sentence, rows, path)
+        scoped = best if _INLINE_ID.search(sentence) else rows
+        supported = _support_terms(" ".join(r["passage"] for r in scoped))
+        sentence = _RIGHTS_CAVEAT.sub("", _INLINE_ID.sub("", sentence))
+        if _UNCERTAIN.search(sentence) and not re.search(
+            r"\b(?:owns?|can|licensed|sells?|holds?|grants?|permits?|but|however|authorized|stores?|retains?)\b",
+            sentence,
+            re.IGNORECASE,
+        ):
+            if _NUMBER.search(sentence):
+                _check_claim(sentence, best, path)
+            continue
+        if _RIGHTS.search(sentence) or _INDEFINITE.search(sentence) or _NUMBER.search(sentence):
+            _check_claim(sentence, best, path)
+            continue
+        terms = _support_terms(sentence)
+        if not _HYPOTHESIS.search(sentence):
+            _check_claim(sentence, best, path)
+        elif len(terms & (supported | subject)) < 2 and not (
+            terms & supported and terms & _terms(item.ai_task)
+        ):
+            raise InvalidOutput(path + ".scope")
+        elif re.search(
+            r"\b(?:stores|retains|collects|captures|owns|saves|logs|records|keeps|archives|tracks)\s+(?:all|every|the|a|an|these|customer|user|linked|actual)\b",
+            sentence,
+            re.IGNORECASE,
+        ):
+            _check_claim(sentence, best, path)
+
+
+def prose_review(items, evidence):
+    """Read-only flag for older decisions. Never rewrite the original projection."""
+    index = {r["id"]: r for r in evidence}
+    flagged = []
+    for number, stored in enumerate(items):
+        try:
+            item = Opportunity.model_validate({k: stored[k] for k in Opportunity.model_fields})
+            rows = [index[eid] for fact in item.facts for eid in fact.evidence_ids]
+            _check_explanation(item, rows, "opportunity")
+        except (KeyError, ValidationError, InvalidOutput):
+            flagged.append(number)
+    return flagged
 
 
 def _corroborated(direct: list[dict], subject: set[str]) -> bool:
@@ -390,7 +721,10 @@ def _evaluate(item: Opportunity, index: dict, path: str) -> tuple[dict, list[dic
     for i, fact in enumerate(item.facts):
         where = f"{path}.facts.{i}"
         rows = _references(fact.evidence_ids, index, where)
+        _inline_sources(fact.claim, rows, where + ".claim")
         _check_claim(fact.claim, rows, f"{where}.claim")
+        if any(not subject & _terms(r["passage"]) for r in rows):
+            raise InvalidOutput(where + ".claim.scope")
         cited.extend(rows)
         for row in rows:
             passage = row["passage"]
@@ -407,9 +741,12 @@ def _evaluate(item: Opportunity, index: dict, path: str) -> tuple[dict, list[dic
             elif not _INDIRECT.search(passage):
                 direct.append(row)
 
+    _check_explanation(item, cited, path)
     # A separate product's terms cannot silently override this dataset. Check for
     # omitted counter-evidence only when the passage matches the dataset itself.
     dataset = _terms(item.dataset)
+    if not dataset & _terms(" ".join(row["passage"] for row in cited)):
+        raise InvalidOutput(path + ".dataset.scope")
     supporting = [row for row in cited if _terms(row["passage"]) & subject]
     barrier = any(_has_barrier(row["passage"], subject) for row in supporting)
     conflict = bool(_CONFLICT.search(item.limitation + " " + item.confidence_reason))
@@ -473,9 +810,15 @@ def parse(raw: str, evidence: list[dict]) -> dict:
     index = {row["id"]: row for row in evidence}
     if len(index) != len(evidence):
         raise InvalidOutput("evidence.duplicate_id")
+    _association(decision, index)
     citations, items = [], []
     if abstention := decision.abstention:
         citations = _references(abstention.evidence_ids, index, "abstention")
+        for field in ("reason", "follow_up"):
+            text = getattr(abstention, field)
+            _inline_sources(text, citations, "abstention." + field)
+            if _INJECTION.search(text):
+                raise InvalidOutput("abstention." + field + ".instruction")
         _check_claim(abstention.reason, citations, "abstention.reason")
     for number, candidate in enumerate(decision.opportunities):
         path = f"opportunities.{number}"

@@ -8,6 +8,7 @@ from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 from playwright.sync_api import Error as BrowserError
+from playwright.sync_api import TimeoutError as BrowserTimeout
 from playwright.sync_api import sync_playwright
 
 from .network import Blocked, fetch, public_url, site
@@ -18,7 +19,7 @@ _POLICY = re.compile(
     re.IGNORECASE,
 )
 _WORKFLOW = re.compile(
-    r"logs?|traces?|reports?|analytics|replay|workflows?|sessions?|history|records?|"
+    r"\blogs?\b|traces?|reports?|analytics|replay|workflows?|sessions?|history|records?|"
     r"support tickets?|transactions?|capture|monitor|integrations?|automation|testing|"
     r"events?|payments?|retention|export|collections?",
     re.IGNORECASE,
@@ -67,6 +68,7 @@ class Page:
     title: str
     text: str
     links: list[str] = field(default_factory=list)
+    disclosure: bool = False
     interaction: str = ""
     before: str = ""
     fetched_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
@@ -98,7 +100,17 @@ def http_page(url: str, budget: Budget, *, allowed_site: str = "") -> Page:
         block.insert_before("\n")
         block.insert_after("\n")
     text = "\n".join(normal(t) for t in content.get_text().splitlines() if t.strip())
-    return Page(doc.url, title, text[:180_000], sorted(links, key=links.get, reverse=True))
+    disclosure = any(
+        rank(normal(control.get_text(" "))) > 0
+        for control in soup.select("button,summary,[role=button],[role=tab][aria-controls]")[:100]
+    )
+    return Page(
+        doc.url,
+        title,
+        text[:180_000],
+        [u for u in sorted(links, key=links.get, reverse=True) if links[u] >= 0],
+        disclosure=disclosure,
+    )
 
 
 def _intercept(context, publisher: str, budget: Budget):
@@ -130,12 +142,17 @@ def _intercept(context, publisher: str, budget: Budget):
                 request.url, budget, browser=True, asset=not document, allowed_site=publisher
             )
             if document:
+                docs.clear()
                 docs[request.url] = doc.url
             return route.fulfill(status=doc.status, content_type=doc.content_type, body=doc.body)
         except (ValueError, OSError, BrowserError) as exc:
             if document:
                 budget.failures.append(
-                    str(exc) if isinstance(exc, Blocked) else "Browser navigation failed"
+                    str(exc)
+                    if isinstance(exc, Blocked)
+                    else "Browser budget exhausted"
+                    if isinstance(exc, TimeoutError)
+                    else "Browser navigation failed"
                 )
             return route.abort()
 
@@ -144,20 +161,32 @@ def _intercept(context, publisher: str, budget: Budget):
     return docs
 
 
-_CONTROLS = "a[href],button:not(form button),summary,[role=button]:not(form *)"
+_CONTROLS = "a[href],button,summary,[role=button],[role=tab][aria-controls]"
+# Apply the same exclusions when finding a control and again after any DOM remount.
+_EXCLUDED = (
+    'form,[inert],[aria-disabled="true"],[disabled],[download],'
+    '[target="_blank"],[role="tab"][aria-selected="true"]'
+)
 
 
 def _visible_text(page) -> str:
     return page.locator("body").inner_text(timeout=2000)[:180_000]
 
 
-def _controls(page, publisher: str):
-    # Read labels and layout in a single DOM query. Each action is a Playwright click.
-    elements = page.locator(_CONTROLS).evaluate_all("""els => els.slice(0, 800).map((el, i) => ({
+def _controls(page, publisher: str, tried):
+    # Re-scan after every DOM mutation. Resolve the actual element and recheck
+    # its label and destination before clicking, never replay a stale nth locator.
+    elements = page.locator(_CONTROLS).evaluate_all(
+        """(els, excluded) => els.slice(0, 800).map((el, i) => ({
         i, href: el.href || '', label: (el.innerText || el.getAttribute('aria-label') || '').trim(),
         visible: !!el.getClientRects().length && getComputedStyle(el).visibility === 'visible',
-        unsafe: !!el.closest('form,[inert]') || el.hasAttribute('download') || el.target === '_blank'
-    }))""")
+        tab: el.matches('[role="tab"][aria-controls]') && !!el.hash,
+        disclosure: el.matches('details:not([open]) > summary,[role="tab"][aria-controls],[aria-expanded="false"]'),
+        navigation: !!el.closest('nav,header,footer,[role="navigation"]'),
+        unsafe: !!el.closest(excluded)
+    }))""",
+        _EXCLUDED,
+    )
     choices = []
     for el in elements:
         if el["unsafe"] or not el["visible"] or not el["label"]:
@@ -165,14 +194,103 @@ def _controls(page, publisher: str):
         label = normal(el["label"])
         try:
             href = public_url(el["href"]) if el["href"] else ""
-            if href and (site(href) != publisher or href == page.url):
+            if href and site(href) != publisher:
                 continue
+            if href and href == page.url.split("#", 1)[0]:
+                # A fragment link can expose a tab panel without loading a document.
+                if not el["tab"] or el["href"].split("#", 1)[0] != href:
+                    continue
+                href = ""
             score = rank(label, href)
-            if score > 0:
-                choices.append((score + (3 if href else 0), el["i"], label))
+            if score <= 0 or (label, el["href"]) in tried:
+                continue
+            if re.search(r"\b(?:watch|play)\b.*\bvideo\b", label, re.IGNORECASE):
+                continue
+            # A disclosure in the document is more likely to reveal useful
+            # text than a global menu. Prefer it within the same click budget.
+            if not href:
+                score += 10
+                if el["disclosure"] and not el["navigation"]:
+                    score += 6
+            if el["navigation"]:
+                score -= 4
+            choices.append((score, el, label))
         except ValueError:
             continue
     return sorted(choices, key=lambda item: -item[0])
+
+
+def _verified(page, loaded):
+    current = page.url.split("#", 1)[0]
+    if not loaded or current != next(reversed(loaded)):
+        raise Blocked("Unverified destination")
+    if page.locator('input[type="password"]:visible').count():
+        raise Blocked("Login or browser challenge")
+    return Page(loaded[current], page.title(), _visible_text(page))
+
+
+def _interact(page, loaded, publisher, budget, qualifies):
+    tried = set()
+    seen = []
+    for _ in range(3):
+        if budget.remaining() < 2:
+            raise Blocked("Browser budget exhausted")
+        # Hydration can replace a document in the middle of reading its controls.
+        # Re-read the new document before clicking. Never count navigation itself
+        # as an interaction or click a control from the previous page.
+        visits = budget.browser_visits
+        try:
+            initial = _verified(page, loaded)
+            seen.append(normal(initial.text))
+            choices = _controls(page, publisher, tried)
+        except BrowserError:
+            if budget.browser_visits == visits or page.is_closed():
+                raise
+            continue
+        if budget.browser_visits != visits:
+            continue
+        if not choices:
+            if not tried:
+                budget.failures.append("Missing controls")
+            break
+        _, el, label = choices[0]
+        tried.add((label, el["href"]))
+        try:
+            handle = page.evaluate_handle(
+                """([selector, choice, excluded]) => {
+                const el=document.querySelectorAll(selector)[choice.i]
+                if (!el || el.closest(excluded) || (el.href || '') !== choice.href ||
+                    (el.innerText || el.getAttribute('aria-label') || '').trim() !== choice.label)
+                    return null
+                return el
+            }""",
+                [_CONTROLS, el, _EXCLUDED],
+            ).as_element()
+            if not handle:
+                continue
+            handle.click(timeout=min(4500, budget.remaining() * 1000))
+            until = min(monotonic() + 2, budget.deadline)
+            changed = False
+            previous = initial.text
+            while monotonic() < until:
+                page.wait_for_timeout(100)
+                candidate = _verified(page, loaded)
+                if candidate.text == previous:
+                    continue
+                previous = candidate.text
+                changed = True
+                candidate.interaction = f"Clicked “{label}”"
+                candidate.before = " ".join(seen)
+                if qualifies(candidate):
+                    return candidate
+            budget.failures.append("Rejected content" if changed else "No new text")
+        except BrowserTimeout:
+            budget.failures.append("Browser timeout")
+        except BrowserError:
+            budget.failures.append("Browser navigation failed")
+        if page.is_closed():
+            break
+    raise Blocked("No usable public interaction")
 
 
 def browser_page(url: str, budget: Budget, *, qualifies) -> Page:
@@ -198,41 +316,16 @@ def browser_page(url: str, budget: Budget, *, qualifies) -> Page:
             loaded = _intercept(context, publisher, budget)
             page = context.new_page()
             page.set_default_timeout(3000)
-            page.goto(url, wait_until="domcontentloaded", timeout=18_000)
-            initial = _visible_text(page)
-            Page(page.url, page.title(), initial)
-            if page.locator('input[type="password"]:visible').count():
-                raise Blocked("Login or browser challenge")
-            for _, index, label in _controls(page, publisher)[:3]:
-                if budget.remaining() < 2:
-                    break
-                try:
-                    page.locator(_CONTROLS).nth(index).click(timeout=5500)
-                    page.wait_for_function(
-                        "prior => document.body && document.body.innerText !== prior",
-                        arg=initial,
-                        timeout=2000,
-                    )
-                    page.wait_for_load_state("domcontentloaded", timeout=4000)
-                    text = _visible_text(page)
-                    current = page.url.split("#", 1)[0]
-                    if current not in loaded:
-                        raise Blocked("Unverified navigation")
-                    if text != initial:
-                        candidate = Page(
-                            loaded[current],
-                            page.title(),
-                            text,
-                            interaction=f"Clicked “{label}”",
-                            before=normal(initial),
-                        )
-                        if qualifies(candidate):
-                            return candidate
-                        if current != url:
-                            break
-                except BrowserError:
-                    if page.url != url:
-                        break
-            raise Blocked("No usable public interaction")
+            try:
+                page.goto(
+                    url,
+                    wait_until="domcontentloaded",
+                    timeout=min(18_000, max(1, budget.remaining() * 1000)),
+                )
+            except BrowserTimeout:
+                raise Blocked("Browser timeout") from None
+            except BrowserError:
+                raise Blocked("Browser navigation failed") from None
+            return _interact(page, loaded, publisher, budget, qualifies)
         finally:
             browser.close()
