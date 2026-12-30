@@ -5,6 +5,20 @@ export interface Fact {
   evidence_ids: string[]
 }
 
+export interface Scorecard {
+  score: number
+  covered_weight: number
+  factors: {
+    key: string
+    label: string
+    state: 'supported' | 'partial' | 'unknown' | 'restricted'
+    weight: number
+    reason: string
+    evidence_ids: string[]
+  }[]
+  blockers: string[]
+}
+
 export interface Opportunity {
   dataset: string
   workflow: string
@@ -21,6 +35,7 @@ export interface Opportunity {
   original_fit: FitValue
   original_confidence: ConfidenceValue
   original_confidence_reason?: string
+  scorecard?: Scorecard | null
 }
 
 export interface Evidence {

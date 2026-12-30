@@ -5,7 +5,7 @@ import { Drawer } from './components/layout/Drawer'
 import { Navigation } from './components/layout/Navigation'
 import { ReviewDialog, type Action } from './components/layout/ReviewDialog'
 import { Activity } from './components/runs/Activity'
-import { Button, Problem, Skeleton } from './components/ui/Controls'
+import { Button, OfflineNotice, Problem, Skeleton } from './components/ui/Controls'
 import { useRoute } from './hooks/useRoute'
 import { active, useWorkspace } from './hooks/useWorkspace'
 import { Companies } from './pages/Companies'
@@ -51,9 +51,10 @@ export default function App() {
           </div>
         </div>
         <div className="flex flex-col gap-5">
+          {!id && <OfflineNotice />}
           {workspace.error && <Problem error={workspace.error} retry={workspace.refetch} />}
           {progress.error && <Problem error={progress.error} retry={progress.refetch} />}
-          {workspace.isPending && (
+          {workspace.isPending && !workspace.isPaused && (
             <div className="surface">
               <Skeleton rows={6} />
             </div>
@@ -63,9 +64,14 @@ export default function App() {
               <RunHistory data={data} current={current} />
             ) : (
               <>
-                <Activity run={current} scheduled={data.last_schedule} cleanScheduled={data.last_clean_schedule} />
+                <Activity
+                  run={current}
+                  scheduled={data.last_schedule}
+                  cleanScheduled={data.last_clean_schedule}
+                  timer={data.runs.find((item) => item.source === 'cron-job.org')}
+                />
                 {data.scope === 'unfiltered' && (
-                  <p className="text-muted">Showing all saved assessments. Some may no longer be in the Sheet.</p>
+                  <p className="text-muted">Showing all saved assessments. Counts include historical results that may no longer be in the Sheet.</p>
                 )}
                 {data.scope === 'awaiting_snapshot' && (
                   <p className="text-muted">Waiting for a complete Sheet read to confirm current rows.</p>

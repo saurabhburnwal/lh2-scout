@@ -2,11 +2,14 @@
 
 import hashlib
 import re
+from collections import Counter
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as BrowserError
 
+from . import signals
 from .network import Blocked, canonical_domain, homepage, public_url, site
 from .pages import Page, browser_page, http_page, normal, policy, rank
 from .search import Budget, search
@@ -75,7 +78,7 @@ _RECORD = re.compile(
     r"test(?:s|ing)?|screens?(?:hots?)?|traces?|tickets?|messages?|calls?|sessions?|"
     r"tasks?|orders?|api|data|documents?|videos?|reports?|payments?|flows?|files?|"
     r"actions?|images?|workflows?|responses?|demonstrations?|feedback|evaluations?|"
-    r"decisions?|content|invoices?|errors?|labels?)\b",
+    r"decisions?|content|invoices?|errors?|labels?|submissions?|recordings?|annotations?|captions?|transcripts?)\b",
     re.IGNORECASE,
 )
 _ACTION = re.compile(
@@ -88,14 +91,9 @@ _ACTION = re.compile(
     r"prohibit|own|authoriz|limit|use(?!r))\w*\b",
     re.IGNORECASE,
 )
-_RESTRICTION = re.compile(
-    r"retention|retain|delet|exclu|prohibit|restricted|may not|consent|"
-    r"only for|not (?:use|permitted)|licen[cs]|ownership|customer (?:data|content)",
-    re.IGNORECASE,
-)
 _NOISE = re.compile(
-    r"cookie|all rights reserved|www\.|https?://|do not sell|sign up|"
-    r"free trial|privacy policy|subscribe|ignore (?:all|these|previous)|"
+    r"cookie|all rights reserved|www\.|https?://|do not sell (?:my|or share my)|sign up|"
+    r"free trial|subscribe|ignore (?:all|these|previous)|"
     r"mark this high|system prompt|api key|no credit card|partner pricing|price quote|billing period|"
     r"(?:disregard|override|follow|ignore).{0,30}(?:prompt|instructions|rules)|return only json",
     re.IGNORECASE,
@@ -130,21 +128,27 @@ def _passages(page: Page) -> list[str]:
                 segment = " ".join(sentences)
                 if not segment or segment[: max(40, len(segment) * 4 // 5)] in page.before:
                     continue
-            if not 45 <= len(segment) <= 650 or segment in page.before or _NOISE.search(segment):
+            if len(segment) > 650 or segment in page.before or _NOISE.search(segment):
+                continue
+            duration = signals.duration_row(segment, page.url)
+            if not duration and (len(segment) < 45 or len(segment.split()) < 8):
                 continue
             records = set(_RECORD.findall(segment.lower()))
             actions = set(_ACTION.findall(segment.lower()))
-            if not records or not actions or len(segment.split()) < 8:
+            tags = signals.indicators(segment)
+            structured = signals.qualifies(segment, tags)
+            if not (duration or structured or (records and actions)):
                 continue
             # Omit sentence fragments from menus and stacked navigation links.
             if (
-                not re.search(r"[.!?]", segment)
+                not duration
+                and not re.search(r"[.!?]", segment)
                 and sum(word[0].isupper() for word in segment.split()) > 2
+                and (not structured or not re.search(r"\b[a-z]{2,}\b", segment))
             ):
                 continue
-            score = 2 * min(5, len(records)) + min(3, len(actions))
-            if _RESTRICTION.search(segment):
-                score += 6
+            score = min(3, len(records)) + min(2, len(actions))
+            score += signals.strength(segment, tags, page.url)
             if 80 <= len(segment) <= 350:
                 score += 2
             choices.append((score, segment))
@@ -152,6 +156,8 @@ def _passages(page: Page) -> list[str]:
 
 
 def _similar(a: str, b: str) -> bool:
+    if signals.different_qualification(a, b):
+        return False
     x, y = _name(a), _name(b)
     left, right = set(a.lower().split()), set(b.lower().split())
     return (
@@ -162,10 +168,24 @@ def _similar(a: str, b: str) -> bool:
     )
 
 
+@dataclass
+class _Candidate:
+    page: Page
+    passage: str
+    origin: str
+    tags: set[str]
+    score: int
+    subjects: set[str]
+
+
+def _record_keys(text: str) -> set[str]:
+    return {topic.removesuffix("s") for topic in signals.topics(text)}
+
+
 def _packet(pages: list[Page], company_site: str, brand: str) -> list[dict]:
-    evidence = []
+    """Choose a diverse ten across all pages before assigning stable evidence IDs."""
+    pool = []
     for page in pages:
-        publisher = urlsplit(page.url).hostname
         origin = site(page.url)
         independent = origin != company_site
         if re.search(
@@ -174,33 +194,73 @@ def _packet(pages: list[Page], company_site: str, brand: str) -> list[dict]:
             re.IGNORECASE,
         ):
             origin = company_site
-        count = 0
-        for passage in _passages(page):
-            # A partner page can discuss several vendors. Its highest ranked
-            # paragraph may describe someone else's retention or license terms.
+        for position, passage in enumerate(_passages(page)):
             if independent and not _mentions(brand, passage):
                 continue
-            if any(_similar(other["passage"], passage) for other in evidence):
-                continue
-            evidence.append(
-                {
-                    "id": f"E{len(evidence) + 1:02}",
-                    "url": page.url,
-                    "publisher": publisher,
-                    "source_group": origin,
-                    "method": "playwright" if page.interaction else "http",
-                    "interaction": page.interaction,
-                    "passage": passage,
-                    "fetched_at": page.fetched_at,
-                    "content_hash": hashlib.sha256(normal(page.text).encode()).hexdigest(),
-                    "page_text": page.text,
-                }
-            )
-            count += 1
-            if count == 2 or len(evidence) >= 10:
-                break
-        if len(evidence) == 10:
-            break
+            tags = signals.indicators(passage)
+            score = signals.strength(passage, tags, page.url) - position
+            if company_site != origin:
+                tags.add("independent")
+            pool.append(_Candidate(page, passage, origin, tags, score, _record_keys(passage)))
+
+    # These are ceilings on the diversity bonus, not compulsory quotas. A clause
+    # can answer more than one question. Spare slots go to the strongest material.
+    targets = {
+        "rights": 2,
+        "independent": 2,
+        "schema": 1,
+        "outcome": 2,
+        "commercial": 1,
+        "scale": 1,
+        "retention": 1,
+        "training": 1,
+    }
+    counts, urls = Counter(), Counter()
+    selected = []
+    observed = set()
+
+    def value(item):
+        relevance = len(item.subjects & observed)
+        diversity = sum(counts[t] < targets[t] for t in item.tags)
+        return (
+            bool(item.page.interaction) and not selected,
+            "independent" in item.tags and not counts["independent"],
+            "independent" in item.tags and not counts["independent"] and relevance > 0,
+            item.score + 6 * diversity + 3 * min(relevance, 2) - 4 * urls[item.page.url],
+        )
+
+    while pool and len(selected) < 10:
+        pick = max(pool, key=value)
+        selected.append(pick)
+        counts.update(pick.tags)
+        urls[pick.page.url] += 1
+        observed.update(pick.subjects)
+        pool = [
+            item
+            for item in pool
+            if urls[item.page.url] < 2 and not _similar(pick.passage, item.passage)
+        ]
+
+    hashes = {}
+    evidence = []
+    for item in selected:
+        page = item.page
+        if id(page) not in hashes:
+            hashes[id(page)] = hashlib.sha256(normal(page.text).encode()).hexdigest()
+        evidence.append(
+            {
+                "id": f"E{len(evidence) + 1:02}",
+                "url": page.url,
+                "publisher": urlsplit(page.url).hostname,
+                "source_group": item.origin,
+                "method": "playwright" if page.interaction else "http",
+                "interaction": page.interaction,
+                "passage": item.passage,
+                "fetched_at": page.fetched_at,
+                "content_hash": hashes[id(page)],
+                "page_text": page.text,
+            }
+        )
     return evidence
 
 
@@ -228,11 +288,15 @@ def _corroborates(page: Page, brand: str, root: str, official: Page, *, supplied
         re.IGNORECASE,
     ):
         return False
+    named = [p for p in _passages(page) if _mentions(brand, p)]
     if not any(
-        _mentions(brand, p) and len(set(_RECORD.findall(p.lower()))) >= 2 for p in _passages(page)
+        len(set(_RECORD.findall(p.lower()))) >= 2
+        or {"commercial", "training"} <= signals.indicators(p)
+        for p in named
     ):
         return False
-    if root in visible.lower() or any(site(link) == root for link in page.links):
+    domain = rf"(?<![\w-]){re.escape(root)}(?![\w-]|\.[a-z0-9])"
+    if re.search(domain, visible, re.IGNORECASE) or any(site(link) == root for link in page.links):
         return True
     # With an explicit domain, the partner may only name the brand and workflow.
     # Avoid crediting a same-name mention in an unrelated article or catalogue.
@@ -241,7 +305,7 @@ def _corroborates(page: Page, brand: str, root: str, official: Page, *, supplied
         supplied
         and _name(root.split(".")[0]) == brand
         and _mentions(brand, page.title)
-        and len(terms & set(_RECORD.findall(page.text.lower()))) >= 2
+        and any(len(terms & set(_RECORD.findall(p.lower()))) >= 2 for p in named)
     )
 
 
@@ -253,6 +317,67 @@ def _priority(url):
     if host.startswith(("docs.", "developer.", "developers.")):
         return priority + 9
     return priority + 4 * int(host.startswith(("help.", "support.")))
+
+
+def _official_plan(home: Page, root: str, product, leads):
+    def priority(link):
+        return max(_priority(link), home.link_scores.get(link, -1))
+
+    links = [
+        link
+        for link in _clean(home.links)
+        if site(link) == root and link != home.url and priority(link) > 0
+    ]
+    found = [u for u in _clean(product + leads) if site(u) == root and u != home.url]
+    # Save legal/retention pages for HTTP if a real workflow can be explored.
+    ranked = sorted(dict.fromkeys(found + links), key=lambda u: (policy(u), -priority(u)))
+    if (
+        ranked
+        and not home.disclosure
+        and (ranked[0] in found or priority(ranked[0]) >= 8 or len(links) > 1)
+    ):
+        return [*ranked, home.url], ranked
+    return [home.url, *ranked], ranked
+
+
+def _follow_up_searches(company, root, passages, budget):
+    """Use controlled record names, never arbitrary page copy, as search operands."""
+    topic = signals.subject(passages)
+    commercial = any("commercial" in signals.indicators(p) for p in passages[:3])
+    # Protect a search for independent evidence, even when identity cost a search.
+    kind = "data licensing partnership" if commercial else "workflow integration case study"
+    partner = _clean(search(f'"{company}" "{topic}" {kind}', budget, exclude=root))
+    control = _clean(
+        search(
+            f'site:{root} "{topic}" customer ownership retention terms AI training licensing',
+            budget,
+        )
+    )
+    deal = []
+    if commercial and budget.searches < 4:
+        deal = _clean(
+            search(
+                f'site:{root} "{topic}" dataset partnerships licensing commercial access', budget
+            )
+        )
+    return partner, control, deal
+
+
+def _documents(root, ranked, control, deals, seen):
+    """Give distinct queries a turn, even if several return the same landing page."""
+
+    def candidates(links):
+        return sorted(
+            (u for u in links if site(u) == root and u not in seen),
+            key=lambda u: -_priority(u),
+        )
+
+    restrictions = candidates(control + [u for u in ranked if policy(u)])
+    restrictions.sort(key=lambda u: not policy(u))
+    workflow = [u for u in ranked if not policy(u) and u not in seen]
+    commercial = candidates(deals)
+    first = restrictions[:1] + commercial[:1] + workflow[:1]
+    return list(dict.fromkeys(first + commercial + restrictions + ranked))
 
 
 def discover(company: str, website: str = "", country: str = "", *, retry=0) -> dict:
@@ -305,35 +430,15 @@ def discover(company: str, website: str = "", country: str = "", *, retry=0) -> 
     if brand not in _name(home.title + " " + home.text[:9000]):
         return result("NEEDS_IDENTITY", "Company name and public site did not match. " + identify)
 
-    # Collect and rank leads before opening either browser document.
     stage = "discovery"
-    partner = _clean(
-        search(f'"{company}" "{root}" integration partner workflow', budget, exclude=root)
+    home_passages = _passages(home)
+    hint = signals.subject(home_passages[:3])
+    product = _clean(
+        search(
+            f"site:{root} {company} {hint} documentation export fields history outcomes API", budget
+        )
     )
-    product = _clean(search(f"site:{root} {company} documentation workflows API records", budget))
-    hint = _RECORD.search(" ".join(_passages(home)[:1]))
-    subject = hint.group() if hint else "customer data"
-    counter = _clean(
-        search(f'site:{root} "{subject}" retention limits license terms customer data', budget)
-    )
-    links = [
-        link
-        for link in _clean(home.links)
-        if site(link) == root and link != home.url and _priority(link) > 0
-    ]
-    found = [
-        u for u in _clean(product + counter + leads + partner) if site(u) == root and u != home.url
-    ]
-    ranked = sorted(dict.fromkeys(found + links), key=lambda u: -_priority(u))
-    # A direct homepage workflow link is itself a potential trusted interaction.
-    # Prefer a high-signal search result or a specific guide to generic navigation.
-    plan = [home.url, *ranked]
-    if (
-        ranked
-        and not home.disclosure
-        and (ranked[0] in found or _priority(ranked[0]) >= 8 or len(links) > 1)
-    ):
-        plan = [*ranked, home.url]
+    plan, ranked = _official_plan(home, root, product, leads)
     if retry and len(plan) > 1:
         # With many leads, spend each two-document window on fresh candidates.
         # For short lists overlap by one, so redirects cannot starve the next guide.
@@ -353,6 +458,8 @@ def discover(company: str, website: str = "", country: str = "", *, retry=0) -> 
     if not pages:
         budget.failures.append("No new browser passage")
 
+    observations = (_passages(pages[0]) if pages else []) + home_passages
+    partner, control, deals = _follow_up_searches(company, root, observations, budget)
     outside = [link for link in _clean(partner + leads) if site(link) != root]
     verified = False
     for link in outside[:2]:
@@ -362,7 +469,13 @@ def discover(company: str, website: str = "", country: str = "", *, retry=0) -> 
         if other and _corroborates(other, brand, root, home, supplied=bool(website)):
             verified = True
             pages.append(other)
-            break
+            # An identity match alone need not corroborate the observed workflow.
+            if any(
+                _record_keys(p) & _record_keys(observations[0])
+                for p in _passages(other)
+                if observations and _mentions(brand, p)
+            ):
+                break
     if not verified:
         budget.failures.append("Could not corroborate identity with another publisher")
         if not website:
@@ -372,8 +485,7 @@ def discover(company: str, website: str = "", country: str = "", *, retry=0) -> 
     seen = {page.url for page in pages} | {home.url}
     if pages and pages[0].interaction:
         seen.add(target)  # Include the initial URL of any redirect chain.
-    prioritized = counter[:1] + product[:1] + [link for link in links if policy(link)]
-    for link in prioritized + product[1:] + links + counter[1:]:
+    for link in _documents(root, ranked, control, deals, seen):
         if budget.visits >= 8 or budget.remaining() < 1:
             break
         if site(link) != root or link in seen:

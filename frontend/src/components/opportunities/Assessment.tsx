@@ -166,6 +166,11 @@ export function Assessment({ company }: { company: CompanyDetail }) {
       {company.scope === 'historical' && (
         <p className="mb-4 font-medium text-muted">Historical assessment · outside the current Sheet snapshot</p>
       )}
+      {company.scope === 'unfiltered' && (
+        <p className="mb-4 text-[13px] text-muted">
+          Saved assessment · current Sheet membership unverified
+        </p>
+      )}
       {!!company.prose_review?.length && (
         <p className="mb-4 font-medium text-critical">
           Wording needs review for {company.prose_review.map(i => company.opportunities[i]?.dataset).join(', ')}.

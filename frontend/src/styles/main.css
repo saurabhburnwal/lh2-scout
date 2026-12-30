@@ -190,6 +190,9 @@
   .activity-counts b {
     @apply font-medium text-ink;
   }
+  .activity-counts > span {
+    white-space: nowrap;
+  }
   .run-state {
     @apply inline-flex items-center gap-1.5 text-[13px] font-medium capitalize;
   }
@@ -205,6 +208,19 @@
   }
   .run-state:is(.queued, .running) svg {
     @apply motion-safe:animate-pulse;
+  }
+  .coverage-bar {
+    @apply h-1.5 rounded-xs bg-line;
+    flex-basis: 0;
+  }
+  .coverage-bar[data-state='supported'] {
+    background: var(--accent);
+  }
+  .coverage-bar[data-state='restricted'] {
+    background: var(--negative);
+  }
+  .coverage-bar[data-state='partial'] {
+    background: linear-gradient(to right, #bc7b18 50%, var(--line) 50%);
   }
   .surface {
     @apply rounded-[10px] border border-line bg-white;

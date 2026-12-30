@@ -33,6 +33,14 @@ A scan can finish with failed rows. Check **Failed** alongside **Synced**. A syn
 
 **Confidence** is assessed independently for each recommendation. One original publisher caps it at Medium. Indirect clues alone cap it at Low. High requires independent corroboration of decisive facts. Repeated passages count once. A material unresolved conflict blocks High and Prioritize. Local checks retain original values and explain adjustments.
 
+### Evidence coverage
+
+Expand **Evidence coverage** on a dataset to see what the cited passages establish, which restrictions apply and what to ask next. Click a citation to read its source. A dataset can have well-documented restrictions and still be a poor fit.
+
+The [coverage rules](scout/scorecard.py) assign 25 points to ownership and licensing, 20 to proprietary records, 15 to AI task relevance and 10 each to scale, quality, access and partnership readiness. A supported finding or explicit restriction earns full weight, partial evidence earns half and unknowns earn zero. These weights are a review aid. They do not establish permission, change the ranking or predict the probability of a deal. The rules can miss paraphrases. Zero means no matching evidence was recognized in the cited observations.
+
+New assessments save their breakdown with the decision. For older assessments the API computes it from the saved citations on read, leaving the original decision and database untouched.
+
 ### One company, three decisions
 
 This [fictional example](tests/assessment_cases.py) is also used in the dashboard tests. The provider returns the video opportunity first. The production ranker puts the synthetic workflow first, while keeping the restriction scoped to customer videos.
@@ -73,7 +81,11 @@ flowchart LR
 
 ### How Scout selects and checks sources
 
-With just two browser documents per company, Scout gives official documentation and in-page disclosures priority over general navigation. A click must reveal a new passage. If the document reloads during inspection, Scout reads the replacement before choosing a control. On a partner page covering several vendors, Scout only keeps passages that name the company being researched.
+Scout budgets 90 seconds, four searches and eight page visits per company, including at most two browser documents. After identity and product discovery, Scout uses a record type observed on the site to look for independent evidence and official terms covering ownership, retention or reuse. A licensing signal can trigger a more specific partnership query when search budget remains. Only terms from a controlled vocabulary can carry over from page text into these queries.
+
+Scout prioritizes public guides and in-page disclosures over menus and account links. A click must reveal a new passage. If the document reloads during inspection, Scout reads the replacement before choosing a control. On a partner page covering several vendors, Scout only keeps passages that name the company being researched.
+
+Scout ranks passages across the collected pages before choosing up to ten excerpts, with at most two per page. The selector favors concrete fields, linked outcomes, restrictions and independent observations. It preserves differences in numbers and negation. In a [frozen public-page replay](evaluation/README.md), the target passage appeared in the first two candidates on 15 of 20 development pages, up from 7, and on 4 of 8 held-out pages, up from 3. This measures per-page retrieval. The same evaluation guide describes how to measure decision accuracy separately with independent human labels.
 
 One Gemini response covers all candidate datasets. The response schema lists the available evidence IDs and asks for a browser observation tied to one candidate or the abstention. Each opportunity must cite its own facts. A citation in the rationale cannot borrow another candidate's source, even when both datasets belong to the same company. Scout checks explicit claims about rights and retention against the cited passages. A question about permission can remain open. These text checks cannot establish permission to reuse data.
 

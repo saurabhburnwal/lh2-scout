@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .config import validate_web
 from .db import bounded_recovery, connect
-from .judge import prose_review
+from .judge import prose_review, with_scorecards
 from .results import disposition, primary
 
 ROOT = Path(__file__).parent
@@ -194,7 +194,7 @@ def company(company_id: UUID):
             ).fetchall()
         return {
             **project(row),
-            "opportunities": row["opportunities"],
+            "opportunities": with_scorecards(row["opportunities"], evidence),
             "prose_review": prose_review(row["opportunities"], evidence),
             "primary_index": row["primary_index"],
             "abstention": row["abstention"],

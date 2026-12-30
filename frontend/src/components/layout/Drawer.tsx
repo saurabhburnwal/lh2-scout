@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Check, ChevronLeft, ChevronRight, Link2, X } from 'lucide-react'
-import { api } from '../../api/scout'
+import { api, assessmentRead } from '../../api/scout'
 import type { Company } from '../../types'
 import { Assessment } from '../opportunities/Assessment'
-import { Button, Problem, Skeleton } from '../ui/Controls'
+import { Button, OfflineNotice, Problem, Skeleton } from '../ui/Controls'
 import { Dialog } from '../ui/Dialog'
 
 interface Props {
@@ -17,6 +17,7 @@ interface Props {
 export function Drawer({ id, companies, change, close }: Props) {
   const index = companies.findIndex((c) => c.id === id)
   const query = useQuery({
+    ...assessmentRead,
     queryKey: ['company', id],
     queryFn: ({ signal }) => api.company(id, signal),
     refetchInterval: (q) =>
@@ -75,7 +76,8 @@ export function Drawer({ id, companies, change, close }: Props) {
           {copy || 'Copy link'}
         </Button>
       </div>
-      {query.isPending && <Skeleton rows={6} />}
+      <OfflineNotice />
+      {query.isPending && !query.isPaused && <Skeleton rows={6} />}
       {query.error && (
         <div className="p-5">
           <Problem error={query.error} retry={query.refetch} />

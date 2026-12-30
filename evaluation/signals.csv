@@ -1,0 +1,21 @@
+company,focus,url,required_patterns
+Shutterstock,Named training-data deal,https://techcrunch.com/2023/07/11/shutterstock-expands-deal-with-openai-to-build-generative-ai-tools/,shutterstock;openai;train|licen[cs]
+OpenAI,Named licensing partner,https://openai.com/global-affairs/sam-altman-senate-questions-for-the-record/,shutterstock;licen[cs];agreement|partnership
+NVIDIA,Licensed data for 3D model,https://developer.nvidia.com/blog/nvidia-announces-generative-ai-services-for-language-visual-content-and-biology-applications/,shutterstock;licensed;edify|3d
+Tempus,Data licensing offer,https://www.tempus.com/solutions/real-world-data/,licen[cs]e;multimodal;download
+Linear,Scope of customer submissions license,https://linear.app/terms,user submissions;sole purpose|customer will own
+Notion,Customer data training limits,https://www.notion.com/help/notion-ai-security-practices,customer data;train;neither|prohibit|not
+Slack,Who can change message retention,https://slack.com/help/articles/203457187-Customize-data-retention-in-Slack,retention;messages?;owners?|admins?
+PostHog,Recording retention setting,https://posthog.com/docs/session-replay/recording-retention,recordings?;retention;configur|settings
+Proton,Inbox access boundary,https://proton.me/support/proton-mail-encryption-explained,zero.access;messages?|emails?
+Signal,Service access to messages,https://support.signal.org/hc/en-us/articles/360007059412-Signal-and-the-General-Data-Protection-Regulation-GDPR,messages;cannot be accessed|cannot access
+Bitwarden,Vault access boundary,https://bitwarden.com/help/vault-data/,vault data;zero.knowledge|only party
+1Password,Service access to vault,https://support.1password.com/secret-key-security/,1password;can.t decrypt|cannot decrypt;vault
+Amplitude,Raw event export format,https://amplitude.com/docs/apis/analytics/export,export;event;json|zip
+Zapier,Run status and history,https://help.zapier.com/hc/en-us/articles/8496291148685-View-and-manage-your-Zap-history,zap run;status;history|successful|failed
+Stripe,Dispute evidence submission,https://docs.stripe.com/api/disputes/update,submit;dispute;evidence
+Sentry,Link events via trace identifier,https://docs.sentry.io/concepts/key-terms/tracing/sentry-trace-connected-telemetry-reference/,trace.id;logs?;metrics?|errors?
+GitHub,Audit history window,https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/reviewing-the-audit-log-for-your-organization,audit log;180 days
+GitLab,Audit events retention,https://docs.gitlab.com/user/compliance/audit_events/,audit events?;indefinit|no retention
+Datadog,Audit log retention with Audit Trail,https://docs.datadoghq.com/data_security/data_retention_periods/,audit logs?;audit trail enabled;90 days
+Cloudflare,R2 log window,https://developers.cloudflare.com/observability/logs/datasets/,r2 data access logs;7 days

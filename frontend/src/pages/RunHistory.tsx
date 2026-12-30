@@ -60,24 +60,27 @@ export function RunHistory({ data, current }: { data: Workspace; current?: Run }
   const Arrow = ascending ? ArrowUp : ArrowDown
   return (
     <>
-      {(data.schedule || data.last_completed !== undefined) && (
-        <div className="space-y-1 text-sm text-muted">
-          {data.schedule && <p>Configured schedule · {data.schedule}</p>}
-          {data.last_completed !== undefined && (
-            <p>
-              Last completed scan ·{' '}
-              {data.last_completed ? (
-                <>
-                  {label(data.last_completed.source ?? data.last_completed.trigger)} · {formatTime(data.last_completed.ended_at)} ·{' '}
-                  <RunState run={data.last_completed} />
-                </>
-              ) : (
-                'None recorded'
-              )}
-            </p>
-          )}
-        </div>
-      )}
+      <div className="space-y-1 text-sm text-muted">
+        <p>
+          {data.schedule
+            ? 'GitHub schedule · ' + data.schedule + '. '
+            : 'Scheduled runs use the GitHub schedule. '}
+          External timer runs come from cron-job.org.
+        </p>
+        {data.last_completed !== undefined && (
+          <p>
+            Last completed scan ·{' '}
+            {data.last_completed ? (
+              <>
+                {label(data.last_completed.source ?? data.last_completed.trigger)} · {formatTime(data.last_completed.ended_at)} ·{' '}
+                <RunState run={data.last_completed} />
+              </>
+            ) : (
+              'None recorded'
+            )}
+          </p>
+        )}
+      </div>
       <section className="automation latest items-start" aria-label="Automation activity">
         <Latest title="Latest external timer run" run={latest('cron-job.org')} />
         <Latest title="Latest manual run" run={latest('workflow_dispatch')} />

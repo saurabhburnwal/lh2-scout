@@ -15,7 +15,8 @@ from .network import Blocked, fetch, public_url, site
 from .search import Budget
 
 _POLICY = re.compile(
-    r"retention|license|agreement|privacy|terms|data[- ]processing|customer[- ]content",
+    r"retention|licen[cs](?:e|ing)|agreement|privacy|terms|data[- ]processing|customer[- ]content|"
+    r"\bdpa\b|ai[- ]addendum|data[- ]ownership|training[- ]policy",
     re.IGNORECASE,
 )
 _WORKFLOW = re.compile(
@@ -27,6 +28,13 @@ _WORKFLOW = re.compile(
 _CONTEXT = re.compile(
     r"products?|features?|platform|product|customers?|solutions?|developer|docs?|"
     r"help|api|faq|guide|operations?|how it works|learn more|details?|expand|show more",
+    re.IGNORECASE,
+)
+_INDICATOR = re.compile(
+    r"data[- ]licen[cs]|training[- ]data|datasets?|export[- ]fields?|schema|"
+    r"data[- ]ownership|ai[- ]addendum|training[- ]policy|outcomes?|"
+    r"data[- ]retention|model[- ]training|data[- ]partnerships?|(?:export(?:ing)?[- ]data|"
+    r"data[- ]export|recording[- ]retention|audit[- ]logs?|issue[- ]history)",
     re.IGNORECASE,
 )
 _REJECT = re.compile(
@@ -48,11 +56,19 @@ def normal(text: str) -> str:
 
 
 def rank(label: str, url: str = "") -> int:
-    text = label + " " + urlsplit(url).path
+    target = urlsplit(url)
+    # Documentation frequently links to a private export screen. Keep guides
+    # about settings, but don't spend the last document on an account page.
+    if re.match(r"^/(?:account/)?settings(?:/|$)", target.path, re.IGNORECASE) and not (
+        target.hostname or ""
+    ).startswith(("docs.", "help.", "support.", "developer.", "developers.")):
+        return -1
+    text = label + " " + target.path
     if _REJECT.search(text) or len(label) > 150:
         return -1
     return (
         5 * bool(_WORKFLOW.search(text))
+        + 7 * bool(_INDICATOR.search(text))
         + 3 * bool(_CONTEXT.search(text))
         + bool(_POLICY.search(text))
     )
@@ -72,6 +88,7 @@ class Page:
     interaction: str = ""
     before: str = ""
     fetched_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    link_scores: dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self):
         if _BARRIER.search(self.title + "\n" + self.text[:1200]):
@@ -96,6 +113,10 @@ def http_page(url: str, budget: Budget, *, allowed_site: str = "") -> Page:
         tag.decompose()
     content = soup.select_one("main, [role=main], article") or soup.body or soup
     # Keep inline links inside their original sentence. Split only at block boundaries.
+    # Adjacent HTML cells otherwise collapse into "CompletedCanceled". Keep each
+    # row together and never invent headers or join values across rows.
+    for cell in content.select("td,th"):
+        cell.insert_after(" ")
     for block in content.select("p,li,dd,div,dt,tr,section,h1,h2,h3,br,blockquote"):
         block.insert_before("\n")
         block.insert_after("\n")
@@ -110,6 +131,7 @@ def http_page(url: str, budget: Budget, *, allowed_site: str = "") -> Page:
         text[:180_000],
         [u for u in sorted(links, key=links.get, reverse=True) if links[u] >= 0],
         disclosure=disclosure,
+        link_scores=links,
     )
 
 
@@ -177,19 +199,30 @@ def _controls(page, publisher: str, tried):
     # Re-scan after every DOM mutation. Resolve the actual element and recheck
     # its label and destination before clicking, never replay a stale nth locator.
     elements = page.locator(_CONTROLS).evaluate_all(
-        """(els, excluded) => els.slice(0, 800).map((el, i) => ({
-        i, href: el.href || '', label: (el.innerText || el.getAttribute('aria-label') || '').trim(),
-        visible: !!el.getClientRects().length && getComputedStyle(el).visibility === 'visible',
-        tab: el.matches('[role="tab"][aria-controls]') && !!el.hash,
-        disclosure: el.matches('details:not([open]) > summary,[role="tab"][aria-controls],[aria-expanded="false"]'),
-        navigation: !!el.closest('nav,header,footer,[role="navigation"]'),
-        unsafe: !!el.closest(excluded)
-    }))""",
+        """(els, excluded) => {
+            const choices = []
+            // Large documentation trees often have hundreds of hidden links before
+            // the article. Only count visible controls and retain their DOM indices.
+            for (let i = 0; i < Math.min(els.length, 6000) && choices.length < 800; ++i) {
+                const el = els[i]
+                if (!el.getClientRects().length || getComputedStyle(el).visibility !== 'visible'
+                        || el.closest(excluded)) continue
+                choices.push({
+                    i, href: el.href || '',
+                    label: (el.innerText || el.getAttribute('aria-label') || '').trim(),
+                    tab: el.matches('[role="tab"][aria-controls]') && !!el.hash,
+                    disclosure: el.matches('details:not([open]) > summary,[role="tab"][aria-controls],[aria-expanded="false"]'),
+                    navigation: !!el.closest('nav,header,footer,aside,[role="navigation"],[role="menu"],[class*="sidebar" i]'),
+                    content: !!el.closest('main,article,[role="main"]'),
+                })
+            }
+            return choices
+        }""",
         _EXCLUDED,
     )
     choices = []
     for el in elements:
-        if el["unsafe"] or not el["visible"] or not el["label"]:
+        if not el["label"]:
             continue
         label = normal(el["label"])
         try:
@@ -208,12 +241,14 @@ def _controls(page, publisher: str, tried):
                 continue
             # A disclosure in the document is more likely to reveal useful
             # text than a global menu. Prefer it within the same click budget.
-            if not href:
-                score += 10
-                if el["disclosure"] and not el["navigation"]:
-                    score += 6
             if el["navigation"]:
-                score -= 4
+                score -= 4 if href else 12
+            elif not href:
+                score += 10 if el["content"] else 3
+                if el["disclosure"]:
+                    score += 6
+            elif el["content"]:
+                score += 5
             choices.append((score, el, label))
         except ValueError:
             continue

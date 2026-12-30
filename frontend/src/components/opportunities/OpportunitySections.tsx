@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import { ArrowDownRight, Check, ChevronDown, Copy } from 'lucide-react'
 import type { CompanyDetail, Evidence, Opportunity } from '../../types'
+import { plural } from '../../lib/format'
 import { Citations, openSection, type Cite } from '../evidence/EvidenceExplorer'
 import { Confidence, Fit } from '../ui/Decision'
+import { EvidenceCoverage } from './EvidenceCoverage'
 
 export function Comparison({ company }: { company: CompanyDetail }) {
   return (
@@ -24,6 +26,14 @@ export function Comparison({ company }: { company: CompanyDetail }) {
               {item.dataset}
               {index === company.primary_index && (
                 <span className="ml-2 text-xs text-(--accent)">Primary</span>
+              )}
+              {item.scorecard && (
+                <span className="mt-0.5 block text-xs font-normal text-muted">
+                  Evidence coverage {item.scorecard.score}/100
+                  {item.scorecard.blockers.length > 0 && (
+                    <span className="text-critical"> · Restriction cited</span>
+                  )}
+                </span>
               )}
             </span>
             <span>
@@ -128,6 +138,10 @@ interface OpportunityProps {
 }
 
 export function OpportunitySection({ item, index, primary, sources, onCite }: OpportunityProps) {
+  const cited = new Set(item.facts.flatMap((fact) => fact.evidence_ids))
+  const groups = new Set(
+    sources.filter((source) => cited.has(source.id)).map((source) => source.source_group),
+  )
   return (
     <details
       open={primary}
@@ -172,9 +186,19 @@ export function OpportunitySection({ item, index, primary, sources, onCite }: Op
             <dd data-field="ai_task">{item.ai_task}</dd>
           </dl>
         </div>
+        {item.scorecard && (
+          <EvidenceCoverage card={item.scorecard} sources={sources} onCite={onCite} />
+        )}
         <FollowUp question={item.follow_up} />
         <div>
-          <h4 className="mb-2 font-semibold">What we observed</h4>
+          <h4 className="mb-2 flex flex-wrap items-baseline justify-between gap-x-2 font-semibold">
+            What we observed
+            {groups.size > 0 && (
+              <span className="text-xs font-normal text-muted">
+                {plural(groups.size, 'source group')} cited
+              </span>
+            )}
+          </h4>
           <ul className="space-y-3">
             {item.facts.map((fact, i) => (
               <li className="fact" key={i}>

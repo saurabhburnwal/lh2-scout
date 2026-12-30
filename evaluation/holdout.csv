@@ -1,0 +1,9 @@
+company,focus,url,required_patterns
+Vercel,Default runtime log display window,https://vercel.com/docs/logs/runtime,runtime log;100;30 minutes
+Atlassian,Issue export format,https://support.atlassian.com/automation/kb/how-to-export-issues-from-jira-cloud-in-csv-format/,jira;csv;export;work items|comments
+Intercom,Delivery and engagement export,https://developers.intercom.com/docs/references/rest-api/api.intercom.io/data-export,export;delivery;engagement
+Dropbox,Limited service rights,https://www.dropbox.com/terms2026,your stuff;limited rights;services
+Anthropic,Commercial training default,https://privacy.claude.com/en/articles/7996868-is-my-data-used-for-model-training,commercial;not use;train;inputs|outputs
+Twilio,Recording deletion guidance,https://www.twilio.com/docs/usage/manage-unused-resources,recordings?;delet;storage|console
+Plausible,User-specific session replay limitation,https://plausible.io/when-not-to-use-plausible,session replay;user accounts;product analytics
+New Relic,Data Plus retention extension,https://docs.newrelic.com/docs/data-apis/manage-data/manage-data-retention/,data plus;90 days;retention

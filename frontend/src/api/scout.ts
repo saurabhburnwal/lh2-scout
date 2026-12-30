@@ -18,6 +18,13 @@ export class ApiError extends Error {
   }
 }
 
+// A fresh read can recover a cold start. A dispatch must never retry automatically.
+export const assessmentRead = {
+  refetchOnReconnect: 'always' as const,
+  retry: (failures: number, error: Error) =>
+    failures < 1 && error instanceof ApiError && [0, 502, 503, 504].includes(error.status),
+}
+
 async function send<T>(path: string, signal?: AbortSignal, code?: string): Promise<T> {
   const timeout = AbortSignal.timeout(25_000)
   const action = code !== undefined

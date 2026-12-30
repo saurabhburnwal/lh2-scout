@@ -1,6 +1,19 @@
 import { Slot } from '@radix-ui/react-slot'
-import { CircleAlert, RotateCw } from 'lucide-react'
-import type { ComponentProps } from 'react'
+import { onlineManager } from '@tanstack/react-query'
+import { CircleAlert, RotateCw, WifiOff } from 'lucide-react'
+import { type ComponentProps, useSyncExternalStore } from 'react'
+
+const subscribe = (notify: () => void) => onlineManager.subscribe(notify)
+
+export function OfflineNotice() {
+  const online = useSyncExternalStore(subscribe, () => onlineManager.isOnline())
+  return online ? null : (
+    <p role="status" className="flex items-center gap-2 bg-[#fff6e6] px-4 py-3 text-[13px] text-[#744707]">
+      <WifiOff size={16} aria-hidden />
+      You’re offline. Scout will refresh the results when you reconnect.
+    </p>
+  )
+}
 
 export function Button({
   asChild,

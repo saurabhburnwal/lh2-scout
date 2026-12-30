@@ -16,6 +16,7 @@ import httpx
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 from .retry import delta_seconds, rpc_delay
+from .scorecard import RESTRICTED_ACCESS, RESTRICTED_USE, coverage
 
 
 class InvalidOutput(ValueError):
@@ -185,6 +186,14 @@ Explain who controls reuse and what remains unknown. Capability alone does not e
 adoption, volume, retention, ownership or data rights. Use HIGH only for decisive facts
 independently corroborated across original sources. At most MEDIUM for one source, LOW
 for indirect clues. Unresolved conflicts block HIGH and PRIORITIZE.
+For each dataset compare who produced the records, which inputs link to outcomes,
+who controls reuse and any documented external licensing precedent. Look for a
+second source_group that directly observes the SAME records or workflow. When
+available, cite its distinct contribution as a separate fact. A generic integration,
+company mention or syndicated copy cannot corroborate a dataset. Include applicable
+use restrictions as facts even when they weaken the case. Internal AI training,
+API access and CSV export do not imply third-party licensing rights. Distinguish
+actual record counts from product limits. Never fill missing facts with guesses.
 Cite a relevant playwright passage at least once across the whole response, including
 when abstaining. For each dataset give 1 to 5 concise factual claims, closely following
 the source wording, retaining qualifications and exact numbers. Each citation list
@@ -203,7 +212,9 @@ Do not claim records exist because a capability exists. Keep fact claims close t
 single supporting sentence. For browser_observation copy one fact claim exactly,
 select its cited Playwright ID and give its zero-based opportunity index in your
 original array. When abstaining, target "abstention" and copy the reason exactly,
-including the specific browser observation. Use null abstention if and only if opportunities is nonempty.
+including the specific browser observation. Write one brief factual sentence for
+both fields, with identical capitalization and punctuation. Put the open question
+only in follow_up. Use null abstention if and only if opportunities is nonempty.
 """
 
 
@@ -485,6 +496,14 @@ def _support_terms(text):
     return _terms(text) | {m[0].lower().rstrip("s") for m in _ASSERTED.finditer(text)}
 
 
+def _observations(passage: str) -> list[str]:
+    return [s for s in _sentences(passage) if not _INJECTION.search(s)]
+
+
+def _matching_sentence(candidates: list[str], terms: set[str]) -> str:
+    return max(candidates, key=lambda s: len(_support_terms(s) & terms), default="")
+
+
 def _check_claim(text: str, rows: list[dict], path: str):
     """Require close, polarity-preserving support from each cited observation."""
     passages = [_spaces(row["passage"]) for row in rows]
@@ -503,10 +522,10 @@ def _check_claim(text: str, rows: list[dict], path: str):
     terms = _support_terms(text)
     matched = set()
     for passage in passages:
-        candidates = [s for s in _sentences(passage) if not _INJECTION.search(s)]
-        if not candidates:
+        candidates = _observations(passage)
+        best = _matching_sentence(candidates, terms)
+        if not best:
             raise InvalidOutput(f"{path}.scope")
-        best = max(candidates, key=lambda s: len(_support_terms(s) & terms))
         shared = terms & _support_terms(best)
         if (_RIGHTS.search(text) or _PERMISSION.search(text)) and (
             not _RIGHTS.search(best) or not _support_terms(text) <= _support_terms(best)
@@ -708,15 +727,80 @@ def _corroborated(direct: list[dict], subject: set[str]) -> bool:
     return False
 
 
+def _restricted(sentence: str) -> bool:
+    return bool(RESTRICTED_USE.search(sentence) or RESTRICTED_ACCESS.search(sentence))
+
+
 def _has_barrier(passage: str, subject: set[str]) -> bool:
     """Scope restrictions to the sentence naming the records or referring back to them."""
-    for sentence in re.split(r"(?<=[.!?])\s+", passage):
-        if _BARRIER.search(sentence) and (
-            _terms(sentence) & subject
-            or re.search(r"\b(?:them|those|these|such)\b", sentence, re.IGNORECASE)
-        ):
+    for sentence in _scoped_sentences(passage, subject):
+        if _BARRIER.search(sentence) or _restricted(sentence):
             return True
     return False
+
+
+def _different_environment(subject: set[str], observed: set[str]) -> bool:
+    """A production recording and a synthetic replay can share a record type."""
+
+    def environments(terms):
+        result = {"production"} & terms
+        if {"synthetic", "sandbox"} & terms:
+            result.add("sandbox")
+        return result
+
+    left, right = environments(subject), environments(observed)
+    return bool(left and right and left.isdisjoint(right))
+
+
+def _scoped_sentences(passage: str, subject: set[str]):
+    previous = False
+    for sentence in _sentences(passage):
+        terms = _terms(sentence)
+        related = bool(terms & subject)
+        refers_back = previous and re.search(
+            r"\b(?:them|they|(?:those|these|such) (?:records?|data|materials?|"
+            r"content|entries|items|cannot|may|are|must|can))\b",
+            sentence,
+            re.IGNORECASE,
+        )
+        in_scope = (
+            "?" not in sentence
+            and not _INJECTION.search(sentence)
+            and not _different_environment(subject, terms)
+        )
+        if in_scope and (related or refers_back):
+            yield sentence
+        previous = in_scope and related
+
+
+def scorecard(item: dict, index: dict[str, dict]) -> dict:
+    """Calculate coverage from this candidate's cited observations, including old receipts."""
+    subject = _terms(item["dataset"] + " " + item["workflow"])
+    sources = []
+    for fact in item["facts"]:
+        claim = fact["claim"]
+        terms = _support_terms(claim)
+        for eid in fact["evidence_ids"]:
+            if eid not in index or _INJECTION.search(claim):
+                continue
+            passage = index[eid]["passage"]
+            sentences = list(_scoped_sentences(passage, subject))
+            # A neighbouring sentence could concern a different dataset. Only
+            # matched observations earn coverage. Keep scoped counter-evidence.
+            best = _matching_sentence(_observations(passage), terms)
+            if best in sentences and len(terms & _support_terms(best)) >= 2:
+                sources.append((eid, best))
+            sources.extend((eid, s) for s in sentences if s != best and _restricted(s))
+    return coverage(sources)
+
+
+def with_scorecards(items: list[dict], evidence: list[dict]) -> list[dict]:
+    """Legacy read path. Never change the saved verdict or trigger another request."""
+    index = {e["id"]: e for e in evidence}
+    return [
+        item if "scorecard" in item else {**item, "scorecard": scorecard(item, index)}
+        for item in items
+    ]
 
 
 def _evaluate(item: Opportunity, index: dict, path: str) -> tuple[dict, list[dict]]:
@@ -742,7 +826,8 @@ def _evaluate(item: Opportunity, index: dict, path: str) -> tuple[dict, list[dic
         cited.extend(rows)
         for row in rows:
             passage = row["passage"]
-            terms = _terms(passage)
+            observation = _matching_sentence(_observations(passage), _support_terms(fact.claim))
+            terms = _terms(observation)
             aligned = _terms(fact.claim) & terms
             if (
                 _NUMBER.search(fact.claim)
@@ -752,8 +837,10 @@ def _evaluate(item: Opportunity, index: dict, path: str) -> tuple[dict, list[dic
                 flags.append(f"Check whether the limit in {row['id']} is a default setting.")
             if len(aligned) < 2 or not subject & terms:
                 flags.append(f"Check fact {i + 1} against {row['id']} for scope and meaning.")
-            elif not _INDIRECT.search(passage):
-                direct.append(row)
+            elif not _INDIRECT.search(passage) and not _different_environment(subject, terms):
+                # An unrelated adjacent sentence must not create apparent
+                # agreement between two sources or hide a syndicated repeat.
+                direct.append({**row, "passage": observation})
 
     _check_explanation(item, cited, path)
     # A separate product's terms cannot silently override this dataset. Check for
@@ -795,6 +882,7 @@ def _evaluate(item: Opportunity, index: dict, path: str) -> tuple[dict, list[dic
         reason = flags[0] if flags else "No independent corroboration of the decisive workflow."
         result["confidence_reason"] = reason
         adjustments.append(f"Confidence capped at {cap}. {reason}")
+    result["scorecard"] = scorecard(result, index)
     return result, cited
 
 
@@ -834,6 +922,12 @@ def parse(raw: str, evidence: list[dict]) -> dict:
             if _INJECTION.search(text):
                 raise InvalidOutput("abstention." + field + ".instruction")
         _check_claim(abstention.reason, citations, "abstention.reason")
+        # A long, well-supported first sentence must not mask unrelated filler.
+        sentences = _sentences(abstention.reason)
+        if len(sentences) > 1:
+            for sentence in sentences:
+                rows = _sentence_sources(sentence, citations, "abstention.reason")
+                _check_claim(sentence, rows, "abstention.reason")
     for number, candidate in enumerate(decision.opportunities):
         path = f"opportunities.{number}"
         item, cited = _evaluate(candidate, index, path)

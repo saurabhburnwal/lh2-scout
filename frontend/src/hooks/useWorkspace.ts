@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { api } from '../api/scout'
+import { api, assessmentRead } from '../api/scout'
 import type { Run } from '../types'
 
 const empty: Run[] = []
@@ -13,6 +13,7 @@ export function useWorkspace() {
   // Keep that observation until the database catches up or a newer run arrives.
   const [terminal, setTerminal] = useState<Run>()
   const workspace = useQuery({
+    ...assessmentRead,
     queryKey: ['workspace'],
     queryFn: ({ signal }) => api.companies(signal),
     refetchInterval: 60_000,

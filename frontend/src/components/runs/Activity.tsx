@@ -20,7 +20,7 @@ export function RunLink({ run }: { run: Run }) {
 }
 
 export function RunState({ run }: { run: Run }) {
-  const issues = run.status === 'complete' && Boolean(run.failed)
+  const issues = run.status === 'complete' && Boolean(run.failed || run.deferred)
   const Icon =
     run.status === 'failed' || issues ? CircleAlert : run.status === 'complete' ? CheckCircle2 : Timer
   return (
@@ -35,10 +35,12 @@ export function Activity({
   run,
   scheduled,
   cleanScheduled,
+  timer,
 }: {
   run?: Run
   scheduled?: Run | null
   cleanScheduled?: Run | null
+  timer?: Run
 }) {
   const last = cleanScheduled === undefined ? scheduled : cleanScheduled
   if (!run)
@@ -52,7 +54,9 @@ export function Activity({
   return (
     <section className="automation" aria-label="Automation activity" aria-live="polite">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="font-medium">{label(run.source ?? run.trigger)} run</span>
+        <span className="font-medium">
+          {run.trigger === 'schedule' ? 'GitHub schedule' : label(run.source ?? run.trigger) + ' run'}
+        </span>
         <RunLink run={run} />
         <RunState run={run} />
         <span className="text-muted">
@@ -85,15 +89,17 @@ export function Activity({
         </span>
       )}
       {run.error && run.error !== run.stage && <span className="text-critical">{run.error}</span>}
-      {last?.id !== run.id && (
+      {last && last.id !== run.id ? (
         <span className="text-muted sm:ml-auto">
-          {cleanScheduled !== undefined
-            ? 'Last clean scheduled scan · ' + (last ? formatTime(last.ended_at, true) : 'None recorded')
-            : last
-              ? 'Last successful schedule · ' + formatTime(last.ended_at, true)
-              : 'No successful schedule yet'}
+          {cleanScheduled !== undefined ? 'Last clean GitHub schedule' : 'Last completed GitHub schedule'}
+          {' · ' + formatTime(last.ended_at, true)}
         </span>
-      )}
+      ) : timer && timer.id !== run.id ? (
+        <span className="text-muted inline-flex flex-wrap items-center gap-1.5 sm:ml-auto">
+          External timer · {formatTime(timer.ended_at ?? timer.started_at, true)}
+          <RunState run={timer} />
+        </span>
+      ) : null}
     </section>
   )
 }
