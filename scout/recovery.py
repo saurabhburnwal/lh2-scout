@@ -8,7 +8,7 @@ from uuid import UUID
 
 import psycopg
 
-from . import judge, retry
+from . import admission, judge, retry
 from .db import bounded_recovery, connect, sources
 from .generation import MAX_ATTEMPTS, deadline, model_name, packet_digest, reusable
 from .results import disposition
@@ -50,6 +50,8 @@ def report(db, assessment_id=None):
             WHERE (%(id)s::uuid IS NULL OR a.id=%(id)s) ORDER BY a.id""",
             {"sheet": os.environ["SHEET_ID"], "id": assessment_id},
         ).fetchall()
+        model = model_name(os.getenv("GEMINI_MODEL", ""))
+        cooldown = admission.wait_until(db, model) if upgraded else None
         output = []
         for row in rows:
             info = disposition(row)
@@ -60,7 +62,7 @@ def report(db, assessment_id=None):
                 and row["attempt_no"] < MAX_ATTEMPTS
                 and row["next_retry"] is not None
                 and row["http_status"] in {429, 500, 502, 503, 504}
-                and model_name(row["model"]) == model_name(os.getenv("GEMINI_MODEL", ""))
+                and model_name(row["model"]) == model
             )
             review = []
             if row["opportunities"] or row["attempt_state"] in {"INVALID_OUTPUT", "RECEIVED"}:
@@ -133,6 +135,7 @@ def report(db, assessment_id=None):
                     stage=row["stage"] or row["collection"].get("stage"),
                     elapsed_ms=row["elapsed_ms"],
                     retry_after=row["retry_after"],
+                    cooldown_until=cooldown if row["status"] == "DEFERRED" or calls else None,
                     **info,
                 )
             )

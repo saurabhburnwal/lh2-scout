@@ -234,13 +234,13 @@ def process(db, sheets, row, run_id, discover, transport, upgraded, event):
             try:
                 acknowledged = sheets.write(row, output)
             except (SheetError, OSError):
-                event["sync"] = "pending"
-                db.execute(
+                pending = db.execute(
                     """UPDATE sheet_rows SET state='pending', attempts=attempts+1,
                     next_retry=now()+interval '30 seconds'*power(2,least(attempts,7))
-                    WHERE sheet_id=%s AND uid=%s""",
+                    WHERE sheet_id=%s AND uid=%s RETURNING next_retry""",
                     (sheet, row.uid),
-                )
+                ).fetchone()
+                event.update(sync="pending", sync_retry=pending["next_retry"])
                 raise
             event["sync"] = "synced" if acknowledged else "stale"
             with db.transaction():

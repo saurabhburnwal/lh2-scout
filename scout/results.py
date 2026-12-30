@@ -35,6 +35,13 @@ def primary(assessment):
 
 def cells(assessment, evidence, app_url):
     item = primary(assessment)
+    if assessment["status"] == "DEFERRED" and assessment.get("next_retry"):
+        # A later extension does not trigger another write. The linked assessment
+        # carries the latest deadline.
+        item["why"] += (
+            f" Next eligible from {assessment['next_retry'].isoformat()}."
+            " Check the assessment for any extension."
+        )
     sources = {e["id"]: e for e in evidence}
     chosen = sources.get(next(iter(item["evidence_ids"]), None))
     quote = ""

@@ -2,9 +2,12 @@
 
 import hashlib
 import json
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from uuid import uuid4
 
 import httpx
+import pytest
 import test_discovery
 from assessment_cases import ABSTENTION, ABSTENTION_PASSAGES
 from fastapi.testclient import TestClient
@@ -427,3 +430,159 @@ def test_mitigated_mix_default_threshold(database, capsys):
     assert [row[0] for _, row in sheet.writes[-2:]] == ["INSUFFICIENT_EVIDENCE", "COMPLETE"]
     assert sheet.writes[-1][1][4] == 2 and len(sheet.calls) == 4
     assert counters(sheet.scan(collect)) == (0, 0, 11, 0, 0, 0)
+
+
+def test_due_duplicate_after_worker_restart_and_receipt_crash(database, tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from test_recovery import _accounting, _read_log, _run
+
+    monkeypatch.setenv("SCOUT_COOLDOWN_SECONDS", "120")
+    a, b = _row(), _row("Other", "other.org")
+    other = replace(b, uid=str(uuid4()))
+    assert _run(database, tmp_path, [a], "one", "outage")["failed"] == 1
+    # Independent input and Sheet locks must still honor the provider lock.
+    monkeypatch.setenv("SHEET_ID", "other-fixture")
+    waiting = _run(database, tmp_path, [b, other], "two")
+    assert waiting["synced"] == 2 and waiting["model_calls"] == 0
+    assert database.execute("SELECT count(*) n FROM model_attempts").fetchone()["n"] == 1
+    assert _run(database, tmp_path, [b, other], "early")["skipped"] == 2
+    _accounting(database, tmp_path, [a.website])
+    database.execute("UPDATE provider_health SET next_eligible=now()")
+    database.execute("UPDATE assessments SET next_retry=now() WHERE status='DEFERRED'")
+    _run(database, tmp_path, [b, other], "crash", "die_after_response", exitcode=73)
+    assert (
+        database.execute("SELECT count(*) n FROM model_attempts WHERE state='RECEIVED'").fetchone()[
+            "n"
+        ]
+        == 1
+    )
+    resumed = _run(database, tmp_path, [b, other], "restart")
+    assert (resumed["model_calls"], resumed["synced"], resumed["opportunities"]) == (0, 2, 3)
+    assert _run(database, tmp_path, [b, other], "cached")["skipped"] == 2
+    assert len(_read_log(tmp_path, "lookups")) == 2
+    assert len(_read_log(tmp_path, "writes")) == 5
+    _accounting(database, tmp_path, [a.website, b.website])
+
+
+def wake_deferred(db):
+    """Advance only the model cooldown and unspent packets. Keep retries on hold."""
+    db.execute("UPDATE provider_health SET next_eligible=now()")
+    db.execute("UPDATE assessments SET next_retry=now() WHERE status='DEFERRED'")
+
+
+@pytest.mark.parametrize(
+    "status,hint", [(503, "90"), (429, "date"), (503, "invalid"), (503, "999999999")]
+)
+def test_deferred_wakes_once_with_saved_packet(status, hint, database, monkeypatch, capsys):
+    from scout.recovery import report
+
+    monkeypatch.setenv("SCOUT_COOLDOWN_SECONDS", "60")
+    if hint == "date":
+        hint = format_datetime(datetime.now(UTC) + timedelta(seconds=90), usegmt=True)
+    a, b = _row(), _row("Other", "other.org")
+    h = Harness(a, b)
+    h.answers[a.website] = httpx.Response(status, headers={"Retry-After": hint})
+    first = h.scan()
+    assert (first["failed"], first["model_calls"], first["deferred"]) == (1, 1, 1)
+    deadline = database.execute("SELECT next_eligible FROM provider_health").fetchone()[
+        "next_eligible"
+    ]
+    saved = database.execute("SELECT * FROM assessments WHERE status='DEFERRED'").fetchone()
+    assert deadline == saved["next_retry"]
+    (failed,) = database.execute("SELECT received_at,retry_after FROM model_attempts").fetchall()
+    wait = (deadline - failed["received_at"]).total_seconds()
+    if hint == "invalid":
+        assert 48 <= wait <= 60
+    elif status == 429:
+        assert 85 <= wait <= 91 and wait == failed["retry_after"]
+    else:
+        assert wait == int(hint)
+    assert all(row["cooldown_until"] == deadline for row in report(database))
+    packet = worker.sources(database, saved["research_key"])
+    assert h.scan()["skipped"] == 2
+    assert len(h.calls) == 1 and len(h.writes) == 2
+    assert events(capsys)[-1]["skip_reason"] == "provider_cooldown"
+    wake_deferred(database)
+    result = h.scan()
+    assert (result["model_calls"], result["synced"], result["opportunities"]) == (1, 1, 3)
+    assert worker.sources(database, saved["research_key"]) == packet
+    assert h.scan()["skipped"] == 2 and len(h.writes) == 3
+    assert h.retries == [0, 0] and [c["identity"]["domain"] for c in h.calls] == [
+        a.website,
+        b.website,
+    ]
+    assert (
+        database.execute("SELECT count(*) n FROM model_attempts WHERE requests=1").fetchone()["n"]
+        == 2
+    )
+    assert database.execute("SELECT next_eligible,streak FROM provider_health").fetchone() == {
+        "next_eligible": None,
+        "streak": 0,
+    }
+
+
+def test_deferred_write_failure_does_not_hide_pending_inference(database, capsys, monkeypatch):
+    monkeypatch.setenv("SCOUT_COOLDOWN_SECONDS", "120")
+    a, b = _row(), _row("Other", "other.org")
+    h = Harness(a)
+    h.answers[a.website] = httpx.Response(503)
+    assert h.scan()["failed"] == 1
+    events(capsys)
+    h.reject = True
+    h.rows = [b]
+    result = h.scan()
+    assert result["deferred"] == result["failed"] == 1 and result["model_calls"] == 0
+    (pending,) = events(capsys)
+    assert pending["sync"] == "pending" and pending["reason_code"] == "deferred"
+    assert (
+        pending["sync_retry"]
+        and pending["next_eligible"]
+        and pending["sync_retry"] != pending["next_eligible"]
+    )
+    assert h.scan()["skipped"] == 1
+    (waiting,) = events(capsys)
+    assert waiting["skip_reason"] == "sync_backoff"
+    assert waiting["sync_retry"] == pending["sync_retry"]
+    assert waiting["next_eligible"] == pending["next_eligible"]
+    h.reject = False
+    database.execute("UPDATE sheet_rows SET next_retry=now() WHERE state='pending'")
+    assert counters(h.scan()) == (0, 1, 0, 0, 0, 0)
+    assert "Next eligible" in h.writes[-1][1][5]
+    wake_deferred(database)
+    assert counters(h.scan()) == (0, 1, 0, 0, 1, 3)
+    assert len(h.calls) == 2 and len(h.retries) == 2
+
+
+def test_incident_with_configured_admission(database, monkeypatch, capsys):
+    monkeypatch.setenv("SCOUT_COOLDOWN_SECONDS", "120")
+    h, collect = incident()
+    events(capsys)
+    first = h.scan(collect)
+    assert counters(first) == (5, 5, 6, 2, 1, 0)
+    assert first["deferred"] == 3 and len(h.calls) == 1
+    log = events(capsys)
+    assert len(log) == 11 and sum(x["model_attempts"] for x in log) == 1
+    assert [e["outcome"] for e in log[-5:]] == [
+        "PROVIDER_ERROR",
+        "DEFERRED",
+        "COLLECTION_INCOMPLETE",
+        "DEFERRED",
+        "DEFERRED",
+    ]
+    assert counters(h.scan(collect)) == (0, 0, 11, 0, 0, 0)
+    wake_deferred(database)
+    second = h.scan(collect)
+    assert (second["model_calls"], second["failed"], second["deferred"]) == (1, 1, 2)
+    assert second["synced"] == 1
+    wake_deferred(database)
+    events(capsys)
+    assert counters(h.scan(collect)) == (0, 2, 9, 0, 2, 2)
+    assert any(e["reason_code"] == "abstention" for e in events(capsys))
+    assert [cells[0] for _, cells in h.writes[-2:]] == ["INSUFFICIENT_EVIDENCE", "COMPLETE"]
+    assert h.writes[-1][1][4] == 2 and len(h.calls) == 4
+    assert (
+        database.execute("SELECT count(*) n FROM model_attempts WHERE requests=1").fetchone()["n"]
+        == 4
+    )
+    assert counters(h.scan(collect)) == (0, 0, 11, 0, 0, 0)

@@ -132,7 +132,7 @@ def observe(db, event, item):
 def skipped(event, item, mapping):
     event["sync"] = "skipped"
     if mapping["state"] == "pending":
-        event.update(skip_reason="sync_backoff", next_eligible=mapping["next_retry"])
+        event.update(skip_reason="sync_backoff", sync_retry=mapping["next_retry"])
     elif item["status"] == "COLLECTION_INCOMPLETE":
         event["skip_reason"] = "collection_backoff" if item["next_retry"] else "collection_paused"
     elif item["status"] == "PROVIDER_ERROR" and item["next_retry"]:
