@@ -43,6 +43,11 @@ export interface Company {
   status: string
   reason: string
   updated_at: string
+  category?: string
+  scope?: 'current' | 'historical'
+  next_action?: string
+  next_eligible?: string | null
+  collection?: { stage?: string; visits?: number; browser_visits?: number; searches?: number }
   opportunity_count: number
   primary: {
     dataset: string
@@ -54,23 +59,41 @@ export interface Company {
   }
 }
 
+// Older snapshots have only the request count. Missing counters aren't zeros.
+interface GenerationCounts {
+  successful_generations?: number | null
+  validated_assessments?: number | null
+}
+
+interface Attempt {
+  attempt_no: number
+  state: string
+  http_status: number | null
+  dispatched_at: string | null
+  error_kind?: string | null
+}
+
 export interface CompanyDetail extends Company {
+  prose_review?: number[]
   opportunities: Opportunity[]
   primary_index: number | null
   abstention: { reason: string; evidence_ids: string[]; follow_up: string } | null
   evidence: Evidence[]
-  model: {
+  model: (GenerationCounts & {
     owner: string
     requests: number
     model: string
     state: string
     dispatched_at: string | null
     received_at: string | null
-  } | null
+    attempts?: Attempt[]
+    retry_eligible?: boolean
+    next_retry?: string | null
+  }) | null
 }
 
 // Dispatch accepts a run before it has a local row or any counters.
-export interface Run {
+export interface Run extends GenerationCounts {
   id: string
   url?: string
   trigger: string
@@ -81,6 +104,7 @@ export interface Run {
   stage?: string
   revision?: string
   new_rows?: number
+  deferred?: number
   skipped?: number
   failed?: number
   synced?: number
@@ -93,5 +117,10 @@ export interface Workspace {
   companies: Company[]
   runs: Run[]
   last_schedule: Run | null
+  last_clean_schedule?: Run | null
+  last_completed?: Run | null
+  schedule?: string
+  scope?: 'current' | 'awaiting_snapshot'
+  sheet_row_count?: number
   history: Run[]
 }

@@ -20,17 +20,27 @@ export function RunLink({ run }: { run: Run }) {
 }
 
 export function RunState({ run }: { run: Run }) {
+  const issues = run.status === 'complete' && Boolean(run.failed)
   const Icon =
-    run.status === 'failed' ? CircleAlert : run.status === 'complete' ? CheckCircle2 : Timer
+    run.status === 'failed' || issues ? CircleAlert : run.status === 'complete' ? CheckCircle2 : Timer
   return (
-    <span className={'run-state ' + run.status}>
+    <span className={'run-state ' + (issues ? 'failed normal-case' : run.status)}>
       <Icon size={16} aria-hidden />
-      {label(run.status)}
+      {issues ? 'Completed with issues' : label(run.status)}
     </span>
   )
 }
 
-export function Activity({ run, scheduled }: { run?: Run; scheduled?: Run | null }) {
+export function Activity({
+  run,
+  scheduled,
+  cleanScheduled,
+}: {
+  run?: Run
+  scheduled?: Run | null
+  cleanScheduled?: Run | null
+}) {
+  const last = cleanScheduled === undefined ? scheduled : cleanScheduled
   if (!run)
     return (
       <section className="automation" aria-label="Automation activity">
@@ -59,22 +69,29 @@ export function Activity({ run, scheduled }: { run?: Run; scheduled?: Run | null
             </span>
           )}
           <span>
-            <b>{run.synced}</b> synced
+            <b>{run.synced}</b> Sheet {run.synced === 1 ? 'row' : 'rows'} synced
           </span>
           <span>
             <b>{run.skipped}</b> skipped
           </span>
+          {!!run.deferred && (
+            <span>
+              <b>{run.deferred}</b> deferred
+            </span>
+          )}
           <span className={run.failed ? 'text-critical' : ''}>
             <b>{run.failed}</b> failed
           </span>
         </span>
       )}
       {run.error && run.error !== run.stage && <span className="text-critical">{run.error}</span>}
-      {scheduled?.id !== run.id && (
+      {last?.id !== run.id && (
         <span className="text-muted sm:ml-auto">
-          {scheduled
-            ? 'Last successful schedule · ' + formatTime(scheduled.ended_at, true)
-            : 'No successful schedule yet'}
+          {cleanScheduled !== undefined
+            ? 'Last clean scheduled scan · ' + (last ? formatTime(last.ended_at, true) : 'None recorded')
+            : last
+              ? 'Last successful schedule · ' + formatTime(last.ended_at, true)
+              : 'No successful schedule yet'}
         </span>
       )}
     </section>

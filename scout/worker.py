@@ -1,24 +1,24 @@
-"""One scheduled or manual Sheet scan. No provider retries or implicit refresh."""
+"""One scheduled or manual Sheet scan. Resume only due, verified work."""
 
 import hashlib
 import json
 import os
 import uuid
-from contextlib import contextmanager
-from datetime import UTC, datetime
 
 from psycopg.types.json import Jsonb
 
-from . import judge
+from .admission import due
 from .config import validate_worker
-from .db import connect
-from .discovery import canonical_domain, discover
+from .db import connect, lock, record, sources, stage
+from .discovery import canonical_domain
+from .discovery import discover as collect_public
+from .generation import decide, valid_packet
 from .results import cells
 from .sheets import SheetError, Sheets
 
 RUBRIC = "partnership-v1"
 TRANSIENT = {"COLLECTION_INCOMPLETE"}
-FAILURES = TRANSIENT | {"UNCERTAIN", "INVALID_OUTPUT", "PROVIDER_ERROR"}
+FAILURES = TRANSIENT | {"PRE_DISPATCH", "UNCERTAIN", "INVALID_OUTPUT", "PROVIDER_ERROR"}
 
 
 def norm(value):
@@ -34,127 +34,26 @@ def fingerprint(row):
     return digest(RUBRIC, norm(row.company), domain, norm(row.country))
 
 
-@contextmanager
-def lock(db, key):
-    # Session locks survive commits through the HTTP call and disappear on process death.
-    # Use a direct Postgres connection, never a transaction pooler, for workers.
-    db.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (key,))
-    try:
-        yield
-    finally:
-        db.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (key,))
-
-
-def stage(db, run_id, value):
-    db.execute("UPDATE runs SET stage=%s WHERE id=%s", (value, run_id))
-
-
-def record(db, key):
-    return db.execute("SELECT * FROM assessments WHERE research_key=%s", (key,)).fetchone()
-
-
-def sources(db, key):
-    return db.execute("SELECT * FROM evidence WHERE research_key=%s ORDER BY id", (key,)).fetchall()
-
-
-def terminal(db, key, status, reason, request_id=None):
-    with db.transaction():
-        db.execute(
-            """UPDATE model_attempts SET state=%s,
-            provider_id=coalesce(%s,provider_id) WHERE research_key=%s""",
-            (status, request_id, key),
-        )
-        db.execute(
-            """UPDATE assessments SET status=%s,reason=%s,updated_at=now()
-                      WHERE research_key=%s""",
-            (status, reason, key),
-        )
-
-
-def decide(db, key, run_id, transport):
-    """Caller holds the research lock. Only a newly inserted owner can dispatch."""
-    attempt = db.execute(
-        """INSERT INTO model_attempts (research_key,owner,model)
-        VALUES (%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *""",
-        (key, run_id, os.environ["GEMINI_MODEL"]),
-    ).fetchone()
-    evidence = sources(db, key)
-    if not attempt:
-        saved = db.execute("SELECT * FROM model_attempts WHERE research_key=%s", (key,)).fetchone()
-        if saved["state"] in {"RESERVED", "DISPATCHED"}:
-            terminal(
-                db, key, "UNCERTAIN", "Worker stopped before a receipt was saved. Review manually."
-            )
-            return
-        if saved["state"] != "RECEIVED":
-            return
-        raw = saved["payload"]
-    else:
-
-        def dispatch():
-            with db.transaction():
-                changed = db.execute(
-                    """UPDATE model_attempts SET dispatched_at=now(),
-                    requests=1,state='DISPATCHED' WHERE research_key=%s AND owner=%s
-                    AND requests=0 AND state='RESERVED' RETURNING owner""",
-                    (key, run_id),
-                ).fetchone()
-                if not changed:
-                    raise RuntimeError("Generation already reserved")
-                db.execute("UPDATE runs SET model_calls=model_calls+1 WHERE id=%s", (run_id,))
-
-        stage(db, run_id, "Evaluating opportunities")
-        item = record(db, key)
-        identity = {field: item[field] for field in ("company", "domain", "country")}
-        try:
-            raw, request_id = judge.generate(identity, evidence, dispatch, transport)
-        except judge.ProviderError as exc:
-            terminal(
-                db,
-                key,
-                "PROVIDER_ERROR",
-                f"Provider HTTP {exc.status_code}. Review manually.",
-                exc.request_id,
-            )
-            return
-        except Exception:  # noqa: BLE001 - never repeat an ambiguous external request
-            terminal(db, key, "UNCERTAIN", "Generation outcome unknown. Automatic retries blocked.")
-            return
-        # Persist even malformed replies, independently of validation. Escape JSON-illegal NUL.
-        db.execute(
-            """UPDATE model_attempts SET payload=%s, received_at=now(),
-                      state='RECEIVED', provider_id=%s WHERE research_key=%s""",
-            (raw.replace(chr(0), r"\u0000"), request_id, key),
-        )
-    try:
-        decision = judge.parse(raw, evidence)
-    except judge.InvalidOutput as exc:
-        terminal(db, key, "INVALID_OUTPUT", "Rejected provider output at " + exc.path)
-        return
-    items = decision["opportunities"]
-    with db.transaction():
-        db.execute(
-            """UPDATE assessments SET status=%s,reason='',opportunities=%s,
-                       primary_index=%s,abstention=%s,updated_at=now() WHERE research_key=%s""",
-            (
-                "COMPLETE" if items else "INSUFFICIENT_EVIDENCE",
-                Jsonb(items),
-                decision["primary_index"],
-                Jsonb(decision["abstention"]),
-                key,
-            ),
-        )
-        db.execute("UPDATE model_attempts SET state='VALIDATED' WHERE research_key=%s", (key,))
-        db.execute(
-            "UPDATE runs SET opportunities=opportunities+%s WHERE id=%s", (len(items), run_id)
-        )
-
-
-def due(row):
-    return not row["next_retry"] or row["next_retry"] <= datetime.now(UTC)
+def recollect(item):
+    return item["status"] in TRANSIENT and item["collection"].get("round", 0) < 3 and due(item)
 
 
 def save_discovery(db, row, key, result, run_id):
+    previous = record(db, key)
+    round_number = 1 + (previous["collection"].get("round", 0) if previous else 0)
+    if previous:
+        # Never replace a packet that belongs to any generation reservation.
+        if db.execute("SELECT 1 FROM model_attempts WHERE research_key=%s", (key,)).fetchone():
+            raise RuntimeError("Reserved evidence is immutable")
+        db.execute(
+            """INSERT INTO collection_archive(research_key,run_id,prior_status,prior_reason,
+                    prior_diagnostics,prior_retry,prior_evidence)
+                    SELECT a.research_key,%s,a.status,a.reason,a.collection,a.next_retry,
+                        (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM evidence e
+                         WHERE e.research_key=a.research_key)
+                    FROM assessments a WHERE a.research_key=%s""",
+            (run_id, key),
+        )
     status = result["status"]
     if status == "ELIGIBLE":
         status = "EVALUATING"
@@ -175,10 +74,25 @@ def save_discovery(db, row, key, result, run_id):
     if status in TRANSIENT:
         db.execute(
             """UPDATE assessments SET failures=failures+1,
-            next_retry=now()+interval '10 minutes' * power(2,least(failures,6))
+            next_retry=CASE WHEN %s<3 THEN now()+greatest(
+            interval '10 minutes' * %s,%s * interval '1 second') END
             WHERE research_key=%s""",
-            (key,),
+            (round_number, 2 ** (round_number - 1), result.get("retry_after", 0), key),
         )
+    diagnostics = {
+        field: result.get(field, 0) for field in ("visits", "browser_visits", "searches")
+    }
+    diagnostics["round"] = round_number
+    diagnostics["stage"] = result.get("stage", "collection")
+    diagnostics["failures"] = result.get("failures", [])
+    db.execute(
+        "UPDATE assessments SET collection=%s WHERE research_key=%s", (Jsonb(diagnostics), key)
+    )
+    db.execute(
+        """INSERT INTO collection_history(research_key,run_id,status,reason,diagnostics,next_retry)
+        SELECT research_key,%s,status,reason,collection,next_retry FROM assessments WHERE research_key=%s""",
+        (run_id, key),
+    )
     db.execute("DELETE FROM evidence WHERE research_key=%s", (key,))
     with db.cursor() as cur:
         cur.executemany(
@@ -211,14 +125,20 @@ def process(db, sheets, row, run_id, discover, transport):
         ).fetchone()
         cached = db.execute(
             """SELECT a.* FROM assessments a JOIN sheet_rows s USING(research_key)
-            WHERE s.fingerprint=%s AND s.sheet_id=%s ORDER BY a.updated_at DESC LIMIT 1""",
+            WHERE s.fingerprint=%s AND s.sheet_id=%s
+            ORDER BY (a.status='COLLECTION_INCOMPLETE'),a.updated_at DESC LIMIT 1""",
             (fp, sheet),
         ).fetchone()
-        refresh = not cached or (cached["status"] in TRANSIENT and due(cached))
+        refresh = not cached or recollect(cached)
         if refresh:
             stage(db, run_id, "Collecting public evidence")
             try:
-                result = discover(row.company, row.website, row.country)
+                options = (
+                    {"retry": cached["collection"].get("round", 0)}
+                    if cached and discover is collect_public
+                    else {}
+                )
+                result = discover(row.company, row.website, row.country, **options)
             except Exception:  # noqa: BLE001 - isolate a single untrusted origin
                 result = {
                     "domain": "",
@@ -232,7 +152,7 @@ def process(db, sheets, row, run_id, discover, transport):
                     result.update(
                         status="NEEDS_IDENTITY", reason="Provide the official company domain."
                     )
-                elif not any(
+                elif not valid_packet(observed) or not any(
                     e["method"] == "playwright" and e["passage"].strip() for e in observed
                 ):
                     result.update(
@@ -251,12 +171,20 @@ def process(db, sheets, row, run_id, discover, transport):
             key = cached["research_key"]
         with lock(db, "research-" + key):
             item = record(db, key)
-            new = refresh and (not item or (item["status"] in TRANSIENT and due(item)))
+            new = refresh and (not item or recollect(item))
             same = mapping and mapping["fingerprint"] == fp and mapping["research_key"] == key
+            wake = item and (
+                item["status"] == "EVALUATING"
+                or (
+                    item["status"] in {"DEFERRED", "PROVIDER_ERROR"}
+                    and item["next_retry"] is not None
+                    and due(item)
+                )
+            )
             if (
                 not new
                 and same
-                and item["status"] != "EVALUATING"
+                and not wake
                 and (
                     (mapping["state"] == "synced" and mapping["updated_at"] >= item["updated_at"])
                     or not due(mapping)
@@ -269,11 +197,24 @@ def process(db, sheets, row, run_id, discover, transport):
                     save_discovery(db, row, key, result, run_id)
                 if new or not same:
                     map_row(db, sheet, row, fp, key)
-            if record(db, key)["status"] == "EVALUATING":
-                decide(db, key, run_id, transport)
+            evidence = sources(db, key)
+            if wake or (new and result["status"] == "ELIGIBLE"):
+                decide(db, key, run_id, transport, evidence)
             item = record(db, key)
+            if (
+                wake
+                and same
+                and mapping["updated_at"] >= item["updated_at"]
+                and (mapping["state"] == "synced" or not due(mapping))
+            ):
+                # The scan encountered a longer cooldown or a different model.
+                db.execute(
+                    "UPDATE runs SET skipped=skipped+1,deferred=deferred+%s WHERE id=%s",
+                    (int(item["status"] == "DEFERRED"), run_id),
+                )
+                return
             stage(db, run_id, "Writing saved results")
-            output = cells(item, sources(db, key), os.environ["APP_BASE_URL"])
+            output = cells(item, evidence, os.environ["APP_BASE_URL"])
             try:
                 acknowledged = sheets.write(row, output)
             except (SheetError, OSError):
@@ -292,17 +233,65 @@ def process(db, sheets, row, run_id, discover, transport):
                 )
                 db.execute(
                     """UPDATE runs SET synced=synced+%s,skipped=skipped+%s,
-                    failed=failed+%s WHERE id=%s""",
+                    failed=failed+%s,deferred=deferred+%s WHERE id=%s""",
                     (
                         int(acknowledged),
                         int(not acknowledged),
                         int(item["status"] in FAILURES),
+                        int(item["status"] == "DEFERRED"),
                         run_id,
                     ),
                 )
 
 
-def run(sheets, run_id, trigger, *, discover=discover, transport=None):
+def scan(db, sheets, run_id, discover, transport):
+    sheet = os.environ["SHEET_ID"]
+    # A second worker cannot publish an older snapshot over a newer one.
+    with lock(db, "sheet-" + sheet):
+        rows = list(sheets.read())
+        uids = {r.uid for r in rows}
+        if len(uids) != len(rows) or any(not Sheets._valid_uid(uid) for uid in uids):
+            raise SheetError("Incomplete Sheet identities")
+        pending = {
+            str(r["uid"])
+            for r in db.execute(
+                """
+            SELECT uid FROM sheet_rows JOIN assessments a USING(research_key)
+            WHERE sheet_id=%s AND state!='inactive' AND a.status IN ('DEFERRED','PROVIDER_ERROR')
+            AND a.next_retry<=now()""",
+                (sheet,),
+            )
+        }
+        rows.sort(key=lambda r: r.uid not in pending)
+        for row in rows:
+            try:
+                process(db, sheets, row, run_id, discover, transport)
+            except Exception as exc:  # noqa: BLE001 - continue independent rows
+                print("Row processing error:", type(exc).__name__, flush=True)
+                db.execute("UPDATE runs SET failed=failed+1 WHERE id=%s", (run_id,))
+        mappings = {
+            (str(r["uid"]), r["fingerprint"]): r["research_key"]
+            for r in db.execute(
+                "SELECT uid,fingerprint,research_key FROM sheet_rows WHERE sheet_id=%s", (sheet,)
+            )
+        }
+        keys = [mappings.get((row.uid, fingerprint(row))) for row in rows]
+        if not all(keys):
+            raise SheetError("Incomplete assessment mapping")
+        with db.transaction():
+            db.execute(
+                """UPDATE sheet_rows SET state='inactive',next_retry=NULL
+                WHERE sheet_id=%s AND NOT (uid=ANY(%s::uuid[])) AND state!='inactive'""",
+                (sheet, list(uids)),
+            )
+            db.execute(
+                """INSERT INTO sheet_snapshots(sheet_id,keys) VALUES (%s,%s)
+            ON CONFLICT(sheet_id) DO UPDATE SET keys=excluded.keys,read_at=now()""",
+                (sheet, keys),
+            )
+
+
+def run(sheets, run_id, trigger, *, discover=collect_public, transport=None):
     with connect() as db:
         db.execute(
             "INSERT INTO runs(id,trigger,revision) VALUES (%s,%s,%s)",
@@ -310,19 +299,13 @@ def run(sheets, run_id, trigger, *, discover=discover, transport=None):
         )
         error = None
         try:
-            rows = sheets.read()
-            for row in rows:
-                try:
-                    process(db, sheets, row, run_id, discover, transport)
-                except Exception as exc:  # noqa: BLE001 - continue independent rows
-                    print("Row processing error:", type(exc).__name__, flush=True)
-                    db.execute("UPDATE runs SET failed=failed+1 WHERE id=%s", (run_id,))
+            scan(db, sheets, run_id, discover, transport)
         except Exception as exc:  # noqa: BLE001 - persist a sanitized scan failure
             error = "Scan interrupted: " + type(exc).__name__
         return db.execute(
-            """UPDATE runs SET status=%s,ended_at=now(),stage=%s,error=%s
+            """UPDATE runs SET status=%s,ended_at=now(),stage=CASE WHEN failed>0 AND %s THEN 'Completed with issues' ELSE %s END,error=%s
             WHERE id=%s RETURNING *""",
-            ("failed" if error else "complete", error or "Scan complete", error, run_id),
+            ("failed" if error else "complete", not error, error or "Scan complete", error, run_id),
         ).fetchone()
 
 

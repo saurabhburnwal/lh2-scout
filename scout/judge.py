@@ -15,6 +15,8 @@ from typing import Annotated, Literal
 import httpx
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
+from .retry import delta_seconds, rpc_delay
+
 
 class InvalidOutput(ValueError):
     """Safe diagnostic. Never propagate model content through the error message."""
@@ -30,10 +32,10 @@ def retry_hint(value):
         return None
     try:
         if re.fullmatch(r"[0-9]+", value.strip()):
-            seconds = int(value)
+            seconds = delta_seconds(value.strip())
         else:
             seconds = math.ceil((parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds())
-        return seconds if 0 < seconds <= 2**31 - 1 else None
+        return seconds if seconds > 0 else None
     except (ValueError, TypeError, OverflowError):
         return None
 
@@ -42,7 +44,9 @@ class ProviderError(Exception):
     def __init__(
         self, status_code: int, request_id: str | None = None, retry_after=None, receipt=None
     ):
-        self.retry_after = retry_after
+        delay = max(retry_after or 0, rpc_delay(receipt) or 0)
+        self.delay_overflow = delay > 2**31 - 1
+        self.retry_after = None if self.delay_overflow else delay or None
         self.receipt = receipt
         self.status_code = status_code
         self.request_id = request_id
@@ -227,6 +231,7 @@ def generate(
     transport: httpx.BaseTransport | None = None,
     *,
     on_receipt=None,
+    on_generated: Callable[[], None] | None = None,
 ) -> tuple[str, str | None]:
     """Send exactly one request. The caller must own a committed reservation."""
     key = os.environ["GEMINI_API_KEY"].strip()
@@ -291,14 +296,23 @@ def generate(
         payload = response.json()
         if isinstance(payload.get("responseId"), str):
             rid = payload["responseId"]
+        if payload.get("promptFeedback", {}).get("blockReason"):
+            return response.text, rid
         (candidate,) = payload["candidates"]
-        if candidate.get("finishReason", "STOP") == "STOP":
-            return "".join(
-                part["text"] for part in candidate["content"]["parts"] if not part.get("thought")
-            ), rid
-    except (ValueError, KeyError, AttributeError, TypeError):
-        pass
-    return response.text, rid
+        if candidate.get("finishReason", "STOP") != "STOP":
+            return response.text, rid
+        if any(rating.get("blocked") for rating in candidate.get("safetyRatings", [])):
+            return response.text, rid
+        text = "".join(
+            part["text"] for part in candidate["content"]["parts"] if not part.get("thought")
+        )
+    except (ValueError, KeyError, AttributeError, TypeError, RecursionError):
+        return response.text, rid
+    if not text.strip():
+        return response.text, rid
+    if on_generated is not None:
+        on_generated()
+    return text, rid
 
 
 _FITS = ("PRIORITIZE", "INVESTIGATE", "DEPRIORITIZE")

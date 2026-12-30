@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
@@ -93,17 +94,26 @@ class Sheets:
         if result.get("totalUpdatedCells") != sum(len(values) for _, values in ranges):
             raise SheetError("Incomplete acknowledgement from Sheets")
 
-    def _rows(self):
+    def _records(self):
         # Read formulas literally. A changing calculated value must not create
         # an unbounded stream of new inputs.
-        grid = self._request(
+        response = self._request(
             "GET", f"/values/{self.tab}!A1:N", params={"valueRenderOption": "FORMULA"}
-        ).get("values", [])
+        )
+        if response.get("nextPageToken") or response.get("majorDimension", "ROWS") != "ROWS":
+            raise SheetError("Incomplete Sheet read")
+        grid = response.get("values", [])
         if not grid or grid[0] != HEADERS:
             raise SheetError("Expected the LH2 Scout header in row 1")
         for number, cells in enumerate(grid[1:], start=2):
+            if not isinstance(cells, list) or len(cells) > len(HEADERS):
+                raise SheetError("Malformed Sheet row")
             row = [str(value).strip() for value in cells] + [""] * (14 - len(cells))
-            yield number, Row(row[13], *row[:3])
+            yield number, Row(row[13], *row[:3]), cells[3:13]
+
+    def _rows(self):
+        for number, row, _ in self._records():
+            yield number, row
 
     @staticmethod
     def _valid_uid(value):
@@ -126,19 +136,32 @@ class Sheets:
             rows.append(row)
         if updates:
             self._update(updates)
-            rows = [row for _, row in self._rows() if row.company and self._valid_uid(row.uid)]
+            expected = Counter((r.company, r.website, r.country) for r in rows)
+            rows = [row for _, row in self._rows() if row.company]
+            if (
+                Counter((r.company, r.website, r.country) for r in rows) != expected
+                or any(not self._valid_uid(r.uid) for r in rows)
+                or len({r.uid for r in rows}) != len(rows)
+            ):
+                raise SheetError("Sheet changed during row identification")
         return rows
 
     def write(self, row: Row, values: list) -> bool:
         """Find the current physical row by UUID and reject edited/deleted/ambiguous targets."""
         if len(values) != 10:
             raise ValueError("Expected exactly ten generated values")
-        matches = [(n, current) for n, current in self._rows() if current.uid == row.uid]
+        matches = [
+            (n, current, saved) for n, current, saved in self._records() if current.uid == row.uid
+        ]
         if len(matches) != 1 or matches[0][1] != row or not row.company:
             return False
-        number = matches[0][0]
+        number, _, saved = matches[0]
         # Sheets skips nulls. Empty strings explicitly clear previous results.
         clean = ["" if value is None else value for value in values]
+        # A successful write may lose its acknowledgement. Compare the complete RAW
+        # result, including timestamp and URL, against the same UUID-checked read.
+        if clean[0] and saved == clean:
+            return True
         self._update([(f"D{number}:M{number}", clean)])
         return True
 
