@@ -1,17 +1,13 @@
 """Offline contract tests. Responses enter through an instrumented Gemini HTTP boundary."""
 
 import json
-import re
 from copy import deepcopy
-from pathlib import Path
 
 import httpx
 import pytest
+from assessment_cases import ABSTENTION, ABSTENTION_PASSAGES, COMPANY, MIXED
 
 from scout import judge
-
-_CASES = Path(__file__).resolve().parents[1].joinpath("TEST-CASES.md").read_text()
-_COMPANY, _A, _B = re.findall(r"\x60{3}json\n(.*?)\x60{3}", _CASES, re.DOTALL)
 
 
 @pytest.fixture(autouse=True)
@@ -35,13 +31,13 @@ def source(identifier, passage, method="http", group="vendor"):
 def evidence():
     return [
         source(row["id"], row["passage"], row["method"], row["source_group"])
-        for row in json.loads(_COMPANY)["evidence"]
+        for row in json.loads(COMPANY)["evidence"]
     ]
 
 
 @pytest.fixture
 def mixed():
-    return json.loads(_A)
+    return json.loads(MIXED)
 
 
 def _send(reply, evidence, identity=None):
@@ -97,12 +93,12 @@ def test_a_exact_fields(mixed, evidence):
 
 
 def test_b_abstain():
-    first, second = re.findall(r"“([^”]+)”", _CASES.split("## B ·")[1].split("## C ·")[0])
+    first, second = ABSTENTION_PASSAGES
     rows = [source("E11", first, "playwright"), source("E12", second)]
-    assert _send(_B, rows) == {**json.loads(_B), "primary_index": None}
+    assert _send(ABSTENTION, rows) == {**json.loads(ABSTENTION), "primary_index": None}
     rows.pop()
     with pytest.raises(judge.InvalidOutput, match=r"abstention\.evidence_ids\.1"):
-        _send(_B, rows)
+        _send(ABSTENTION, rows)
 
 
 @pytest.mark.parametrize("n", [1, 2])
@@ -204,7 +200,7 @@ def test_c07_invalid_shapes(bad, mixed, evidence):
     elif bad == "empty":
         item["follow_up"] = "  \t"
     elif bad == "both":
-        mixed["abstention"] = json.loads(_B)["abstention"]
+        mixed["abstention"] = json.loads(ABSTENTION)["abstention"]
     elif bad == "neither":
         mixed["opportunities"] = []
     elif bad == "malformed":
@@ -216,7 +212,7 @@ def test_c07_invalid_shapes(bad, mixed, evidence):
     elif bad == "too_long":
         item["dataset"] = "a" * 601
     elif bad == "duplicate_key":
-        mixed = _A.replace('"abstention": null', '"abstention": null, "abstention": null')
+        mixed = MIXED.replace('"abstention": null', '"abstention": null, "abstention": null')
     elif bad == "url":
         item["rationale"] = "Open https://unknown.example"
     elif bad == "shared_question":
@@ -262,7 +258,7 @@ def test_c13_no_retries_no_redirect(code, evidence):
         events.append("sent")
         if events.count("sent") > 1:
             return httpx.Response(
-                200, json={"candidates": [{"content": {"parts": [{"text": _A}]}}]}
+                200, json={"candidates": [{"content": {"parts": [{"text": MIXED}]}}]}
             )
         return httpx.Response(
             code, headers={"location": "https://other.example", "x-request-id": "r"}
@@ -477,9 +473,9 @@ def test_reject_weak_support(mixed, evidence, mutation):
 
 
 def test_linked_abstention():
-    first, second = re.findall(r"“([^”]+)”", _CASES.split("## B ·")[1].split("## C ·")[0])
+    first, second = ABSTENTION_PASSAGES
     rows = [source("E11", first, "playwright"), source("E12", second)]
-    result = json.loads(_B)
+    result = json.loads(ABSTENTION)
     result["browser_observation"] = {
         "id": "E11",
         "target": "abstention",
@@ -594,9 +590,9 @@ def test_unsupported_rights_and_retention_outside_facts(mixed, evidence, field, 
 
 
 def test_abstention_cannot_cite_unknown_evidence_in_text():
-    first, second = re.findall(r"“([^”]+)”", _CASES.split("## B ·")[1].split("## C ·")[0])
+    first, second = ABSTENTION_PASSAGES
     rows = [source("E11", first, "playwright"), source("E12", second)]
-    response = json.loads(_B)
+    response = json.loads(ABSTENTION)
     response["abstention"]["follow_up"] += " Can you clarify E99?"
     with pytest.raises(judge.InvalidOutput, match="abstention.follow_up.citation"):
         _send(response, rows)

@@ -33,7 +33,7 @@ A scan can finish with failed rows. Check **Failed** alongside **Synced**. A syn
 
 ### One company, three decisions
 
-This **fictional fixture** comes from [case A](TEST-CASES.md). The provider returns the video opportunity first. The production ranker puts the synthetic workflow first, while keeping the restriction scoped to customer videos.
+This [fictional example](tests/assessment_cases.py) is also used in the dashboard tests. The provider returns the video opportunity first. The production ranker puts the synthetic workflow first, while keeping the restriction scoped to customer videos.
 
 | Dataset | Fit · confidence | What would change the decision? |
 | --- | --- | --- |
@@ -122,7 +122,7 @@ docker build --target worker -t lh2-scout-worker .
 docker stop lh2-scout-test
 ```
 
-For an existing disposable database set `TEST_DATABASE_URL` to a database ending in `_test` with permission to create schemas. Each database case uses its own schema. The [test cases](TEST-CASES.md) and [verification procedure](VERIFICATION.md) describe the assertions, including deliberate failures that catch a truncated array or an extra transport attempt.
+For an existing disposable database set `TEST_DATABASE_URL` to a database ending in `_test` with permission to create schemas. Each database case uses its own schema. The [dashboard tests](tests/test_dashboard.py) check that all opportunities reach the UI. The [recovery tests](tests/test_recovery.py) count outbound requests across duplicate rows and worker restarts.
 
 ## Connect the services
 

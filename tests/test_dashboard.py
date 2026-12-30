@@ -2,15 +2,14 @@
 
 import json
 import os
-import re
 import socket
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import httpx
 import pytest
+from assessment_cases import ABSTENTION, ABSTENTION_PASSAGES
 from playwright.sync_api import sync_playwright
 from test_mutations import _exercise
 from test_recovery import _MIXED, _discover, _row
@@ -147,17 +146,12 @@ def test_all_layers(count, database, served, browser):
     row = _row()
     research = _discover(row.company, row.website)
     if count == 0:
-        expected = json.loads(
-            re.findall(r"```json\n(.*?)```", Path("TEST-CASES.md").read_text(), re.DOTALL)[2]
-        )
+        expected = json.loads(ABSTENTION)
         research["evidence"] = research["evidence"][:2]
         for source, eid, text in zip(
             research["evidence"],
             ["E11", "E12"],
-            [
-                "At our showroom visitors test the devices in person. We record no demonstrations.",
-                "Trainers give oral feedback after practice. The sessions produce no logs or written evaluations.",
-            ],
+            ABSTENTION_PASSAGES,
         ):
             source.update(id=eid, passage=text, page_text=text)
     elif count < 3:

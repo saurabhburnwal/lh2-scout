@@ -1,6 +1,6 @@
 """Process-level recovery tests using real Postgres and isolated external boundaries.
 
-The only provider input is fixture A from TEST-CASES.md. File-backed Sheet cells
+The provider input comes from assessment_cases.py. File-backed Sheet cells
 and an append-only transport journal survive os._exit and fresh Python interpreters.
 """
 
@@ -8,15 +8,15 @@ import hashlib
 import json
 import multiprocessing
 import os
-import re
 from dataclasses import replace
 from datetime import UTC, datetime
-from pathlib import Path
 from time import monotonic, sleep
 from uuid import uuid4
 
 import httpx
 import pytest
+from assessment_cases import COMPANY
+from assessment_cases import MIXED as _MIXED
 from psycopg.conninfo import make_conninfo
 
 from scout.db import connect
@@ -24,9 +24,7 @@ from scout.discovery import canonical_domain
 from scout.sheets import Row, SheetError
 from scout.worker import run
 
-_CASES = Path(__file__).resolve().parents[1].joinpath("TEST-CASES.md").read_text()
-_COMPANY, _MIXED, _ = re.findall(r"\x60{3}json\n(.*?)\x60{3}", _CASES, re.DOTALL)
-_FIXTURE = json.loads(_COMPANY)
+_FIXTURE = json.loads(COMPANY)
 _WINNER = json.loads(_MIXED)["opportunities"][1]
 # Reserved domain under a real public suffix, so worker canonicalization is exercised.
 _DOMAIN = _FIXTURE["domain"] + ".com"
