@@ -1,10 +1,72 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LH2 Scout</title>
-<script defer src="/static/scout.js"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>LH2 Scout · Partnership research</title>
+  <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/scout.css">
+  <script defer src="/static/scout.js"></script>
 </head>
-<body><main><h1>LH2 Scout</h1><p id="status" role="status">Reading partnership assessments…</p><section id="assessments"></section></main></body>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="/"><img src="/static/mark.svg" width="34" height="34" alt="">LH2 <span>Scout</span></a>
+  <nav aria-label="Workspace">
+    <a href="/" aria-current="page" id="overview">Companies</a>
+    <a href="/?view=runs" id="history">Run history</a>
+  </nav>
+  <span class="cadence"><span data-icon="clock"></span> Every 15 min</span>
+</div></header>
+<main class="wrap">
+  <div class="headline">
+    <div><h1 id="title">Partnership research</h1><p id="intro">Review potential datasets and decide which conversations to start.</p></div>
+    <div class="actions">
+      <button id="sheet"><span data-icon="sheet"></span>Open Sheet<span data-icon="external"></span></button>
+      <button id="run" class="primary"><span data-icon="play"></span>Run now</button>
+    </div>
+  </div>
+  <div id="alert" role="alert" hidden></div>
+  <section id="activity" aria-label="Latest run" aria-live="polite">Reading the latest run…</section>
+  <section id="work">
+    <div class="tools">
+      <div class="filters" role="group" aria-label="Filter by primary decision"></div>
+      <label class="search"><span data-icon="search"></span><input type="search" placeholder="Search companies" aria-label="Search companies"></label>
+    </div>
+    <div class="table-wrap">
+      <table aria-label="Companies">
+        <thead><tr><th>Company</th><th>Primary dataset</th><th>Fit</th><th>Confidence</th><th>Opportunities</th><th>Updated</th><th aria-label="Open details"></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div id="empty" hidden></div>
+    </div>
+    <p class="foot" id="totals" role="status"></p>
+  </section>
+  <section id="runs" hidden>
+    <div class="recent" id="recent"></div>
+    <div class="table-wrap"><table aria-label="Recent scans">
+      <thead><tr><th>Run</th><th>Started</th><th>Status</th><th>Synced</th><th>Skipped</th><th>Failed</th><th>Requests</th><th>Opportunities</th></tr></thead>
+      <tbody id="run-rows"></tbody>
+    </table><div id="run-empty" hidden>No completed scans yet.</div></div>
+  </section>
+</main>
+<dialog id="auth" aria-labelledby="action-title">
+  <form id="access">
+    <div class="between"><h2 id="action-title"></h2><button class="close icon" type="button" aria-label="Cancel" data-icon="x"></button></div>
+    <p id="purpose"></p>
+    <label for="code">Reviewer code</label>
+    <input type="password" id="code" placeholder="Enter your private code" maxlength="150" required autocomplete="off">
+    <p id="error" role="alert"></p>
+    <button class="primary" id="confirm"></button>
+    <a class="button primary" id="sheet-link" target="_blank" rel="noopener noreferrer" hidden>Continue to Google Sheets <span data-icon="external"></span></a>
+  </form>
+</dialog>
+<dialog id="detail" aria-label="Company assessment">
+  <div class="bar">
+    <button type="button" class="close bare"><span data-icon="back"></span>Companies</button>
+    <button id="copy" type="button" class="bare"><span data-icon="link"></span><span>Copy link</span></button>
+    <button type="button" class="close icon" aria-label="Close assessment" data-icon="x"></button>
+  </div>
+  <div id="report"></div>
+</dialog>
+</body>
 </html>

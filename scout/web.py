@@ -67,6 +67,15 @@ def dashboard(request: Request):
     return templates.TemplateResponse(request=request, name="index.html")
 
 
+def run_summary(row):
+    if row and row["id"].isdigit():
+        row = {
+            **row,
+            "url": f"https://github.com/{os.environ['SCOUT_REPOSITORY']}/actions/runs/{row['id']}",
+        }
+    return row
+
+
 def project(row):
     return {
         **{
@@ -86,7 +95,14 @@ def companies():
             WHERE trigger IN ('schedule','workflow_dispatch') ORDER BY trigger, started_at DESC""").fetchall()
         scheduled = db.execute("""SELECT * FROM runs WHERE trigger='schedule' AND status='complete'
                                  ORDER BY started_at DESC LIMIT 1""").fetchone()
-        return {"companies": [project(a) for a in rows], "runs": runs, "last_schedule": scheduled}
+        history = db.execute("""SELECT * FROM runs WHERE trigger IN ('schedule','workflow_dispatch')
+                                ORDER BY started_at DESC LIMIT 40""").fetchall()
+        return {
+            "companies": [project(a) for a in rows],
+            "runs": [run_summary(r) for r in runs],
+            "history": [run_summary(r) for r in history],
+            "last_schedule": run_summary(scheduled),
+        }
 
 
 @app.get("/companies/{company_id}")
@@ -193,7 +209,7 @@ def get_run(run_id: str):
     with connect(web=True) as db:
         result = db.execute("SELECT * FROM runs WHERE id=%s", (run_id,)).fetchone()
     if result and (result["status"] != "running" or not run_id.isdigit()):
-        return result
+        return run_summary(result)
     if not run_id.isdigit():
         raise HTTPException(404, "Run not found.")
     remote = github("runs/" + run_id)
