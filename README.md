@@ -4,7 +4,9 @@
 
 LH2 Scout takes company names from Google Sheets, researches public workflows and recommends specific datasets for AI training or evaluation. Each fresh, eligible company gets **one Gemini request covering up to three distinct opportunities**. The Sheet shows one primary recommendation. The dashboard keeps every opportunity, its evidence and the question that could change the decision.
 
-**[React release checks](https://github.com/saurabhburnwal/lh2-scout/actions/runs/52767774860)** passed on 30 December 2026. The [verification notes](#verification-results) distinguish the controlled browser suite from live integration results. Reviewers receive access details privately. Check Run history for confirmed scheduled work.
+**[Open LH2 Scout](https://p01--lh2-scout--bptpx2drc5zq.code.run/)** · [Compare two live PostHog opportunities](https://p01--lh2-scout--bptpx2drc5zq.code.run/?company=72fd1807-db27-432d-9682-0cba26e2807a)
+
+**[React release checks](https://github.com/saurabhburnwal/lh2-scout/actions/runs/52772641609)** passed on 30 December 2026. The [verification notes](#verification-results) distinguish the controlled browser suite from live integration results. Reviewers receive access details privately. Check Run history for confirmed scheduled work.
 
 ## Try it as a reviewer
 
@@ -122,10 +124,12 @@ Use a dedicated database and spreadsheet. [The environment template](.env.exampl
 
 | Owner | Names | Configuration |
 | --- | --- | --- |
-| GitHub Actions secrets · worker | `DATABASE_URL`, `GOOGLE_SERVICE_ACCOUNT_JSON`, `GEMINI_API_KEY`, `TAVILY_API_KEY` | Direct Postgres URI for `scout_worker`, complete service-account JSON and free-tier provider keys |
-| GitHub Actions variables · worker | `SHEET_ID`, `GEMINI_MODEL`, `APP_BASE_URL` | Spreadsheet ID, model ID verified with the key and the public HTTPS origin without a path |
+| GitHub Actions secrets · worker | `DATABASE_URL`, `GOOGLE_SERVICE_ACCOUNT_JSON`, `GEMINI_API_KEY`, `TAVILY_API_KEY`, `SHEET_ID` | Direct Postgres URI for `scout_worker`, complete service-account JSON, free-tier provider keys and private workbook ID |
+| GitHub Actions variables · worker | `GEMINI_MODEL`, `APP_BASE_URL` | Model ID verified with the key and the public HTTPS origin without a path |
 | Northflank runtime secrets · web | `WEB_DATABASE_URL`, `DISPATCH_TOKEN`, `REVIEWER_CODE`, `SHEET_ID` | Read-only Postgres URI for `scout_web`, repository-scoped GitHub token, private reviewer code and the same spreadsheet ID |
 | Northflank runtime settings · web | `SCOUT_REPOSITORY`, `SCOUT_REVISION`, `PORT` | `owner/repo`, full deployed commit SHA and `8000` |
+
+Keep `SHEET_ID` in Actions secrets. An ordinary variable can appear in a public run log and would reveal the link to a workbook shared by link.
 
 ### 1. Create Postgres roles
 
@@ -213,9 +217,13 @@ Both protected routes share a per-process limit of 15 attempts per minute. Dispa
 
 | Check | Observed on 30 December 2026 |
 | --- | --- |
-| Push CI | [Run 52767774860](https://github.com/saurabhburnwal/lh2-scout/actions/runs/52767774860) passed at [`f6bcd9b`](https://github.com/saurabhburnwal/lh2-scout/commit/f6bcd9b5a28dc8c557e59a051879d0f30d66b2bd). All 169 tests passed in CI and on a fresh local clone. Both Docker targets built and worker Chromium launched. |
+| Push CI | [Run 52772641609](https://github.com/saurabhburnwal/lh2-scout/actions/runs/52772641609) passed at [`3f1ee41`](https://github.com/saurabhburnwal/lh2-scout/commit/3f1ee41808967910f0bb646426fab5ce6c729187). All 169 tests passed in CI and on a fresh local clone. Both Docker targets built and worker Chromium launched. |
 | Controlled tests | The local React suite passed all 169 tests with zero skips, including five existing dashboard tests and 23 new frontend browser cases. Fixture A used one counted test request and preserved three opportunities through Postgres, API and browser, with a count of three on one simulated Sheet row. |
 | Live integrations, locally served | Postman produced one Investigate recommendation at Medium confidence from one provider request. A fresh Postgres read, API, rendered detail and authenticated Sheet agreed. An unchanged two-row rerun skipped both rows with zero new generation attempts and zero writes. |
+| Northflank dashboard and live integrations | A local production Docker worker processed PostHog and Twilio at `3f1ee41` with real public pages, Gemini, Neon and authenticated Sheets. Two HTTP generation attempts were measured, one per fresh company. PostHog produced two separately cited opportunities. Twilio returned a supported abstention. All ten output fields per row matched the saved assessments, and both opportunities were verified in the deployed API and browser. |
+| Unchanged inputs | A separate four-row integration synced Amplitude, Datadog, Postman and Intercom. Its immediate rerun skipped all four with zero additional model requests and zero Sheet writes. |
 | Failure isolation | BrowserStack's live reply lacked a browser citation and was rejected. Sentry, HubSpot, Stripe and Atlassian each received a provider HTTP 503. No generation was retried. Zendesk and GitLab lacked a qualifying browser passage and used zero model requests. Intercom produced a low-confidence abstention. All nine authenticated test rows matched their database, API and UI results. |
+
+The integration rows above came from local worker containers. Check [the research workflow](https://github.com/saurabhburnwal/lh2-scout/actions/workflows/pipeline.yml) for actual dispatch and schedule outcomes. The first manual attempt was cancelled during the build before Sheet access to move the workbook ID into Actions secrets.
 
 **Next improvement.** Add a review queue for disputed claims and unclear data rights. A reviewer could record exactly which cited statement needs confirmation and carry that question into outreach while preserving the original assessment and request history.
