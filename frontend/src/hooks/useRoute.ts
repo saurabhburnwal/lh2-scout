@@ -8,17 +8,25 @@ export function useRoute() {
     return () => window.removeEventListener('popstate', sync)
   }, [])
 
+  const id = route.get('company')
+  // Direct row selections are navigable. Previous/next replace the current entry.
+  // Close returns to the list even after several different rows were opened.
   function navigate(path: string, replace = false) {
-    const drawer = path.startsWith('/?company=')
-    const previous = replace ? history.state?.fromList : true
-    history[replace ? 'replaceState' : 'pushState']({ fromList: drawer && previous }, '', path)
+    const depth = history.state?.listDepth ?? 0
+    let listDepth = 0
+    if (path.startsWith('/?company=')) {
+      const fromList = !id || depth > 0
+      listDepth = fromList && !replace ? depth + 1 : depth
+    }
+    history[replace ? 'replaceState' : 'pushState']({ listDepth }, '', path)
     setRoute(new URLSearchParams(location.search))
   }
 
   return {
-    id: route.get('company'),
-    runs: route.get('view') === 'runs',
+    id,
+    runs: !id && route.get('view') === 'runs',
     navigate,
-    close: () => (history.state?.fromList ? history.back() : navigate('/', true)),
+    close: () =>
+      history.state?.listDepth ? history.go(-history.state.listDepth) : navigate('/', true),
   }
 }

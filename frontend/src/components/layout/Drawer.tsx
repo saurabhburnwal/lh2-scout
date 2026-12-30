@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Check, ChevronLeft, ChevronRight, Link2, X } from 'lucide-react'
 import { api } from '../../api/scout'
@@ -14,7 +14,14 @@ interface Props {
   close: () => void
 }
 
+const wide = window.matchMedia('(min-width: 1200px)')
+function subscribe(notify: () => void) {
+  wide.addEventListener('change', notify)
+  return () => wide.removeEventListener('change', notify)
+}
+
 export function Drawer({ id, companies, change, close }: Props) {
+  const desktop = useSyncExternalStore(subscribe, () => wide.matches)
   const index = companies.findIndex((c) => c.id === id)
   const query = useQuery({
     queryKey: ['company', id],
@@ -22,14 +29,42 @@ export function Drawer({ id, companies, change, close }: Props) {
     refetchInterval: (q) =>
       q.state.data?.status === 'EVALUATING' && !q.state.error ? 5_000 : false,
   })
+  const returnFocus = useRef<HTMLElement | null>(null)
   const [copy, setCopy] = useState('')
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  useEffect(() => {
-    const dialog = document.querySelector('#detail')
-    if (dialog) dialog.scrollTop = 0
+  useLayoutEffect(() => {
+    document.getElementById('detail')?.scrollTo(0, 0)
     setCopy('')
     return () => clearTimeout(timer.current)
   }, [id])
+
+  useEffect(() => {
+    if (!desktop) return
+    function escape(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (!document.querySelector('dialog[open]')) close()
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [desktop, close])
+
+  useLayoutEffect(() => {
+    if (!desktop) return
+    const row = document.querySelector<HTMLElement>('#rows [data-selected="true"] a')
+    returnFocus.current = row ?? document.querySelector('input[type="search"]')
+    row?.closest('tr')?.scrollIntoView({ block: 'nearest' })
+    if (row?.matches(':focus-visible')) {
+      document.getElementById('detail')?.focus({ preventScroll: true })
+    }
+  }, [desktop, id, index])
+
+  useLayoutEffect(() => {
+    if (!desktop) return
+    return () => {
+      returnFocus.current?.focus({ preventScroll: true })
+    }
+  }, [desktop])
+
   async function copyUrl() {
     try {
       await navigator.clipboard.writeText(location.href)
@@ -40,15 +75,13 @@ export function Drawer({ id, companies, change, close }: Props) {
     clearTimeout(timer.current)
     timer.current = setTimeout(() => setCopy(''), 2000)
   }
-  return (
-    <Dialog id="detail" label="Company assessment" onDismiss={close}>
-      <div className="sticky top-0 z-10 flex min-h-14 items-center gap-1 border-b border-line bg-white px-3 sm:px-5">
-        <Button kind="icon" aria-label="Close assessment" onClick={close}>
-          <X />
-        </Button>
-        <span className="mx-1 h-4 border-l border-line" aria-hidden />
+
+  const content = (
+    <>
+      <div className="detail-toolbar">
+        <span className="toolbar-title">Company assessment</span>
         {index >= 0 && (
-          <>
+          <div className="company-pager">
             <Button
               kind="icon"
               aria-label="Previous company"
@@ -57,7 +90,7 @@ export function Drawer({ id, companies, change, close }: Props) {
             >
               <ChevronLeft />
             </Button>
-            <span className="text-xs text-muted tabular-nums">
+            <span className="text-[13px] text-muted tabular-nums">
               {index + 1} of {companies.length}
             </span>
             <Button
@@ -68,11 +101,14 @@ export function Drawer({ id, companies, change, close }: Props) {
             >
               <ChevronRight />
             </Button>
-          </>
+          </div>
         )}
         <Button kind="quiet" className="ml-auto" aria-live="polite" onClick={copyUrl}>
           {copy === 'Link copied' ? <Check /> : <Link2 />}
           {copy || 'Copy link'}
+        </Button>
+        <Button kind="icon" aria-label="Close assessment" onClick={close}>
+          <X />
         </Button>
       </div>
       {query.isPending && <Skeleton rows={6} />}
@@ -82,6 +118,15 @@ export function Drawer({ id, companies, change, close }: Props) {
         </div>
       )}
       {query.data && <Assessment key={id} company={query.data} />}
+    </>
+  )
+  return desktop ? (
+    <aside id="detail" aria-label="Company assessment" tabIndex={0}>
+      {content}
+    </aside>
+  ) : (
+    <Dialog id="detail" label="Company assessment" onDismiss={close}>
+      {content}
     </Dialog>
   )
 }

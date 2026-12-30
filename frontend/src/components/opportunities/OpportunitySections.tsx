@@ -1,48 +1,8 @@
 import { useEffect, useState } from 'react'
-import { ArrowDownRight, Check, ChevronDown, Copy } from 'lucide-react'
-import type { CompanyDetail, Evidence, Opportunity } from '../../types'
-import { Citations, openSection, type Cite } from '../evidence/EvidenceExplorer'
+import { Check, ChevronDown, Copy } from 'lucide-react'
+import type { CompanyDetail, Evidence, Fact, Opportunity } from '../../types'
+import { Citations, Passage, type Cite } from '../evidence/EvidenceExplorer'
 import { Confidence, Fit } from '../ui/Decision'
-
-export function Comparison({ company }: { company: CompanyDetail }) {
-  return (
-    <section aria-labelledby="comparison-heading" className="my-6">
-      <h3 id="comparison-heading" className="mb-2 text-base font-semibold tracking-tight">
-        Compare opportunities
-      </h3>
-      <div className="divide-y divide-(--line) border-y border-(--line)">
-        {company.opportunities.map((item, index) => (
-          <button
-            key={item.dataset}
-            type="button"
-            data-jump={index}
-            aria-controls={`opportunity-${index}`}
-            className="grid w-full grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-1.5 px-1 py-3 text-left text-[13px] hover:bg-(--tint) sm:grid-cols-[minmax(0,1fr)_8rem_6rem_auto]"
-            onClick={() => openSection(`opportunity-${index}`)}
-          >
-            <span className="col-span-2 min-w-0 font-medium sm:col-span-1">
-              {item.dataset}
-              {index === company.primary_index && (
-                <span className="ml-2 text-xs text-(--accent)">Primary</span>
-              )}
-            </span>
-            <span>
-              <Fit value={item.fit} />
-            </span>
-            <span>
-              <Confidence value={item.confidence} />
-            </span>
-            <ArrowDownRight
-              size={15}
-              aria-hidden
-              className="col-start-3 row-span-2 row-start-1 text-(--muted) sm:col-start-4 sm:row-span-1"
-            />
-          </button>
-        ))}
-      </div>
-    </section>
-  )
-}
 
 export function FollowUp({ question }: { question: string }) {
   const [feedback, setFeedback] = useState('')
@@ -62,20 +22,22 @@ export function FollowUp({ question }: { question: string }) {
   }
 
   return (
-    <div className="rounded-lg bg-(--tint) px-4 pt-2 pb-3.5">
-      <div className="flex items-center justify-between gap-3 text-(--accent)">
-        <h4 className="font-semibold">Ask next</h4>
+    <div className="follow-up">
+      <div className="flex items-center justify-between gap-3">
+        <h4 className="text-lg font-bold">Ask next</h4>
         <button
           type="button"
           data-copy-question=""
           onClick={copy}
-          className="flex min-h-8 items-center gap-1.5 text-xs font-medium hover:underline"
+          className="flex min-h-9 items-center gap-1.5 text-sm font-medium hover:text-accent"
+          aria-label={feedback === 'Copied' ? feedback : 'Copy question'}
+          title="Copy question"
         >
-          {feedback === 'Copied' ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
-          {feedback === 'Copied' ? feedback : 'Copy question'}
+          {feedback === 'Copied' ? <Check size={14} aria-hidden /> : <Copy size={20} aria-hidden />}
+          {feedback === 'Copied' && feedback}
         </button>
       </div>
-      <p data-field="follow_up" className="leading-[1.6] select-text">
+      <p data-field="follow_up" className="leading-snug select-text">
         {question}
       </p>
       <span role="status" className={feedback === 'Copied' ? 'sr-only' : 'text-xs text-(--muted)'}>
@@ -119,81 +81,112 @@ function ReviewNotes({ item }: { item: Opportunity }) {
   )
 }
 
-interface OpportunityProps {
-  item: Opportunity
-  index: number
-  primary: boolean
+function SupportedFact({
+  fact,
+  sources,
+  onCite,
+}: {
+  fact: Fact
   sources: Evidence[]
+  onCite: Cite
+}) {
+  return (
+    <div className="fact">
+      <span data-field="claim">{fact.claim}</span>{' '}
+      <Citations ids={fact.evidence_ids} sources={sources} onCite={onCite} />
+    </div>
+  )
+}
+
+interface Props {
+  company: CompanyDetail
   onCite: Cite
 }
 
-export function OpportunitySection({ item, index, primary, sources, onCite }: OpportunityProps) {
+export function Opportunities({ company, onCite }: Props) {
+  const { opportunities, primary_index, evidence } = company
+  const [current, setCurrent] = useState(primary_index)
+  const multiple = opportunities.length > 1
   return (
-    <details
-      open={primary}
-      id={`opportunity-${index}`}
-      data-primary={primary}
-      className="candidate group scroll-mt-20 rounded-lg border border-(--line) data-[primary=true]:border-[#b3d1c9]"
+    <section
+      aria-label={multiple ? 'Compare opportunities' : 'Opportunity'}
+      className={multiple ? 'comparison' : 'single'}
     >
-      <summary className="flex cursor-pointer items-start gap-3 rounded-lg p-4 hover:bg-[#f7faf9] sm:px-5">
-        <span className="min-w-0 flex-1">
-          <span className="mb-1 block text-xs font-medium text-(--muted)">
-            Opportunity {index + 1}
-            {primary && <span className="ml-2 text-(--accent)">Primary</span>}
+      {opportunities.map((item, index) => {
+        const primary = index === primary_index
+        const source = evidence.find((e) => e.id === item.facts[0]?.evidence_ids[0])
+        const confidence = (
+          <span className="inline-flex items-center gap-1 text-accent">
+            <Confidence value={item.confidence} /> confidence
           </span>
-          <span
-            data-field="dataset"
-            className="block text-base leading-snug font-semibold tracking-tight"
+        )
+        return (
+          <details
+            key={index}
+            open={primary}
+            id={'opportunity-' + index}
+            data-primary={primary}
+            data-current={index === current}
+            className="candidate"
+            onToggle={(event) => {
+              if (event.currentTarget.open) setCurrent(index)
+            }}
           >
-            {item.dataset}
-          </span>
-          <span className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
-            <Fit value={item.fit} />
-            <span className="flex items-center gap-1">
-              <Confidence value={item.confidence} />
-              <span className="text-(--muted)">confidence</span>
-            </span>
-          </span>
-        </span>
-        <ChevronDown
-          size={18}
-          aria-hidden
-          className="mt-1 shrink-0 text-(--muted) group-open:rotate-180"
-        />
-      </summary>
-      <div className="space-y-5 border-t border-(--line) p-4 leading-[1.6] sm:p-5">
-        <div>
-          <h4 className="mb-1 font-semibold">What it suggests</h4>
-          <p data-field="rationale">{item.rationale}</p>
-          <dl className="mt-3 grid gap-x-4 gap-y-1.5 text-[13px] sm:grid-cols-[auto_minmax(0,1fr)]">
-            <dt className="text-(--muted)">Workflow</dt>
-            <dd data-field="workflow">{item.workflow}</dd>
-            <dt className="text-(--muted)">AI task</dt>
-            <dd data-field="ai_task">{item.ai_task}</dd>
-          </dl>
-        </div>
-        <FollowUp question={item.follow_up} />
-        <div>
-          <h4 className="mb-2 font-semibold">What we observed</h4>
-          <ul className="space-y-3">
-            {item.facts.map((fact, i) => (
-              <li className="fact" key={i}>
-                <span data-field="claim">{fact.claim}</span>
-                <Citations ids={fact.evidence_ids} sources={sources} onCite={onCite} />
-              </li>
-            ))}
-          </ul>
-        </div>
-        <div>
-          <h4 className="mb-1 font-semibold">Confidence assessment</h4>
-          <p data-field="confidence_reason">{item.confidence_reason}</p>
-        </div>
-        <ReviewNotes item={item} />
-        <div>
-          <h4 className="mb-1 font-semibold">What could change our mind</h4>
-          <p data-field="limitation">{item.limitation}</p>
-        </div>
-      </div>
-    </details>
+            <summary data-jump={index}>
+              {multiple && (
+                <span className="tabular-nums">{String(index + 1).padStart(2, '0')}</span>
+              )}
+              <span data-field="dataset">{item.dataset}</span>
+              <Fit value={item.fit} />
+              {!multiple && confidence}
+              {!multiple && <ChevronDown size={18} aria-hidden />}
+            </summary>
+            <div className="opportunity-body">
+              {multiple && (
+                <header>
+                  <p className="mb-1 text-sm font-bold tracking-wide text-accent uppercase">
+                    {primary ? 'Primary opportunity' : 'Opportunity ' + (index + 1)}
+                  </p>
+                  <h4>{item.dataset}</h4>
+                  {confidence}
+                </header>
+              )}
+              {item.facts[0] && (
+                <SupportedFact fact={item.facts[0]} sources={evidence} onCite={onCite} />
+              )}
+              {source && <Passage source={source} />}
+              <div>
+                <h4 className="mr-3 inline font-bold">Limitation</h4>
+                <span data-field="limitation">{item.limitation}</span>
+              </div>
+              <FollowUp question={item.follow_up} />
+              <ReviewNotes item={item} />
+              {item.facts.length > 1 && (
+                <section className="space-y-3 border-t border-line pt-4">
+                  <h4 className="font-semibold">Additional observations</h4>
+                  {item.facts.slice(1).map((fact, i) => (
+                    <SupportedFact key={i} fact={fact} sources={evidence} onCite={onCite} />
+                  ))}
+                </section>
+              )}
+              <div className="border-t border-line pt-4">
+                <h4 className="mb-1 font-semibold">What it suggests</h4>
+                <p data-field="rationale">{item.rationale}</p>
+                <dl className="mt-3 grid gap-x-4 gap-y-1.5 text-[15px] sm:grid-cols-[auto_minmax(0,1fr)]">
+                  <dt className="text-muted">Workflow</dt>
+                  <dd data-field="workflow">{item.workflow}</dd>
+                  <dt className="text-muted">AI task</dt>
+                  <dd data-field="ai_task">{item.ai_task}</dd>
+                </dl>
+              </div>
+              <div>
+                <h4 className="mb-1 font-semibold">Confidence assessment</h4>
+                <p data-field="confidence_reason">{item.confidence_reason}</p>
+              </div>
+            </div>
+          </details>
+        )
+      })}
+    </section>
   )
 }

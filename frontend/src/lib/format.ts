@@ -29,32 +29,20 @@ const short = new Intl.DateTimeFormat('en-GB', {
   hour: '2-digit',
   minute: '2-digit',
 })
-const precise = new Intl.DateTimeFormat('en-GB', {
-  day: 'numeric',
-  month: 'short',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-})
-export function formatTime(value?: string | null, compact: boolean | 'seconds' = false) {
+export function formatTime(value?: string | null, compact = false) {
   if (!value || Number.isNaN(Date.parse(value))) return '—'
-  return (compact === 'seconds' ? precise : compact ? short : full).format(new Date(value))
+  return (compact ? short : full).format(new Date(value))
 }
 
 export function plural(n: number, single: string, many = single + 's') {
   return n.toLocaleString() + ' ' + (n === 1 ? single : many)
 }
 
-export function initials(name: string) {
-  const parts = name.match(/[\p{L}\p{N}]+/gu) ?? []
-  return (
-    parts.length === 1
-      ? Array.from(parts[0] ?? '')
-          .slice(0, 2)
-          .join('')
-      : parts
-          .slice(0, 2)
-          .map((w) => Array.from(w)[0])
-          .join('')
-  ).toUpperCase()
+export function relativeTime(value: string, asOf: number) {
+  if (!value) return '—'
+  const minutes = Math.floor((asOf - Date.parse(value)) / 60000)
+  if (minutes < 0 || minutes >= 1440 || !Number.isFinite(minutes)) return formatTime(value, true)
+  if (minutes < 1) return 'Just now'
+  if (minutes < 60) return minutes + ' min ago'
+  return Math.floor(minutes / 60) + ' hr ago'
 }
