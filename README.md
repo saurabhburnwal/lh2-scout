@@ -4,7 +4,7 @@
 
 LH2 Scout takes company names from Google Sheets, researches public workflows and recommends specific datasets for AI training or evaluation. Each fresh, eligible company gets **one Gemini request covering up to three distinct opportunities**. The Sheet shows one primary recommendation. The dashboard keeps every opportunity, its evidence and the question that could change the decision.
 
-**Release status · Partial.** The [verified push run](https://github.com/saurabhburnwal/lh2-scout/actions/runs/52764750087) covers the pre-React baseline. The [verification notes](#verification-results) distinguish live integrations from controlled tests. A public Northflank deployment and an unattended scheduled round trip still require verification.
+**[React release checks](https://github.com/saurabhburnwal/lh2-scout/actions/runs/52767774860)** passed on 30 December 2026. The [verification notes](#verification-results) distinguish the controlled browser suite from live integration results. Reviewers receive access details privately. Check Run history for confirmed scheduled work.
 
 ## Try it as a reviewer
 
@@ -65,6 +65,14 @@ flowchart LR
 - **Validation.** The response is saved privately before parsing. Strict validation rejects malformed structures, a fourth opportunity, duplicate candidates, invented evidence IDs and missing browser citations. Checks cover quotations, numbers and selected scope conflicts. A person should still compare every claim with its source, especially product limits, retention and rights.
 - **Persistence.** [Five tables](scout/schema.sql) hold runs, row mappings, assessments, model attempts and evidence. The ordered JSONB array and pending row mapping are durable before sync. The [Sheets client](scout/sheets.py) re-finds the UUID in hidden column N and compares the inputs before updating D–M as literal values. Concurrent edits between the final read and write remain a narrow race.
 - **Delivery.** [FastAPI](scout/web.py) serves the [React and TypeScript workspace](frontend/src/) and reads from Postgres. TanStack Query refreshes the list and polls an active run. The worker runs independently of the web process, so a cold or unavailable dashboard does not prevent scheduled research and Sheet updates.
+
+### Frontend and routing
+
+The FastAPI template mounts React. Vite builds the assets in a separate Node stage. The final Python web image serves the compiled files and local Inter fonts from `/static/dist/`. The worker acquires no frontend dependencies. Use the browser URL to open or share a company or run history. The table retains the current search, filters and sort order while a native dialog is open.
+
+The typed client calls only same-origin endpoints. TanStack Query polls active runs every five seconds, stops on a terminal status and refreshes the company list and open assessment. The list also checks for new scheduled activity every minute. A reviewer action sends the code from the password field once and clears it immediately. No credential is stored in the query cache or browser storage. API errors expose a retry for reads. A dispatch with an uncertain outcome needs a run history check before any new submission.
+
+The API supplies categorical confidence, stage text and counters. The UI shows those values as returned. It has no estimate of percentage complete, next actual start time or data licensing rights. The history endpoint embedded in `GET /companies` covers the last 40 recorded workflow runs. A failure before the worker starts can require inspecting the Actions run directly.
 
 ## Reproduce the build and tests
 
@@ -205,9 +213,9 @@ Both protected routes share a per-process limit of 15 attempts per minute. Dispa
 
 | Check | Observed on 30 December 2026 |
 | --- | --- |
-| Push CI | [Run 52764750087](https://github.com/saurabhburnwal/lh2-scout/actions/runs/52764750087) passed at [`2408766`](https://github.com/saurabhburnwal/lh2-scout/commit/24087665f030e77052125a5710634289f264f6a6), before the React migration. |
+| Push CI | [Run 52767774860](https://github.com/saurabhburnwal/lh2-scout/actions/runs/52767774860) passed at [`f6bcd9b`](https://github.com/saurabhburnwal/lh2-scout/commit/f6bcd9b5a28dc8c557e59a051879d0f30d66b2bd). All 169 tests passed in CI and on a fresh local clone. Both Docker targets built and worker Chromium launched. |
 | Controlled tests | The local React suite passed all 169 tests with zero skips, including five existing dashboard tests and 23 new frontend browser cases. Fixture A used one counted test request and preserved three opportunities through Postgres, API and browser, with a count of three on one simulated Sheet row. |
 | Live integrations, locally served | Postman produced one Investigate recommendation at Medium confidence from one provider request. A fresh Postgres read, API, rendered detail and authenticated Sheet agreed. An unchanged two-row rerun skipped both rows with zero new generation attempts and zero writes. |
-| Failure isolation | BrowserStack's live reply lacked a browser citation and was rejected. Sentry, HubSpot and Stripe each received a provider HTTP 503. Each used one attempt and surfaced a technical status. |
+| Failure isolation | BrowserStack's live reply lacked a browser citation and was rejected. Sentry, HubSpot, Stripe and Atlassian each received a provider HTTP 503. No generation was retried. Zendesk and GitLab lacked a qualifying browser passage and used zero model requests. Intercom produced a low-confidence abstention. All nine authenticated test rows matched their database, API and UI results. |
 
 **Next improvement.** Add a review queue for disputed claims and unclear data rights. A reviewer could record exactly which cited statement needs confirmation and carry that question into outreach while preserving the original assessment and request history.
