@@ -5,6 +5,7 @@ import socket
 from dataclasses import dataclass, field
 from datetime import datetime
 from time import monotonic
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import httpx
@@ -78,7 +79,11 @@ def sites(monkeypatch):
         f"<title>Juniper Testworks</title><main><p>{LAB}</p><a href='{HOME}'>Partner</a></main>"
     )
     monkeypatch.setenv("TAVILY_API_KEY", "fixture-only")
-    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    # Only the discovery transport should see fixture DNS. Psycopg must still
+    # resolve the CI database at localhost through the real loopback interface.
+    monkeypatch.setattr(
+        network, "socket", SimpleNamespace(getaddrinfo=resolve, SOCK_STREAM=socket.SOCK_STREAM)
+    )
     monkeypatch.setattr(network, "_download", s.download)
     monkeypatch.setattr(httpx, "post", s.find)
     return s
@@ -209,7 +214,7 @@ def test_v08_block_before_network_and_after_redirect(sites, danger):
 )
 def test_v08_all_dns_answers_must_be_public(sites, monkeypatch, ip):
     monkeypatch.setattr(
-        socket,
+        network.socket,
         "getaddrinfo",
         lambda *a, **k: [
             (2, 1, 6, "", ("8.8.8.8", 0)),

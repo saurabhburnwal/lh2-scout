@@ -590,3 +590,11 @@ def test_diagnostic_status_and_sync_are_independent(database, capsys, monkeypatc
     assert all(x["sync"] == "synced" for x in output)
     assert "private" not in json.dumps(output)
     assert database.execute("SELECT sum(requests) n FROM model_attempts").fetchone()["n"] == 3
+
+
+def test_discovery_dns_fixture_keeps_local_database_on_loopback(sites):
+    import ipaddress
+    import socket
+
+    addresses = socket.getaddrinfo("localhost", 5432, type=socket.SOCK_STREAM)
+    assert addresses and all(ipaddress.ip_address(row[4][0]).is_loopback for row in addresses)
