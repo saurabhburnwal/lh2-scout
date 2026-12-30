@@ -1,4 +1,4 @@
-import { ArrowUpRight } from 'lucide-react'
+import { ArrowDown } from 'lucide-react'
 import { useState } from 'react'
 import type { CompanyDetail } from '../../types'
 import { formatTime, plural } from '../../lib/format'
@@ -8,43 +8,77 @@ import {
   type CitationTarget,
   type Cite,
 } from '../evidence/EvidenceExplorer'
-import { Confidence, Fit, Monogram } from '../ui/Decision'
-import { FollowUp, Opportunities } from './OpportunitySections'
+import { Confidence, Fit } from '../ui/Decision'
+import { Comparison, FollowUp, OpportunitySection } from './OpportunitySections'
 
 function AssessmentHeader({ company }: { company: CompanyDetail }) {
   const { model, opportunity_count: count } = company
-  const domain = company.domain
-  const website = /^[a-z0-9.-]+$/i.test(domain) && domain.includes('.') ? 'https://' + domain : null
+  const primary =
+    company.primary_index === null ? undefined : company.opportunities[company.primary_index]
+  const identity = [company.domain, company.country].filter(Boolean).join(' · ')
   return (
-    <header>
-      <div className="assessment-identity">
-        <Monogram name={company.company} />
-        <div className="min-w-0">
-          <h2 aria-live="polite">{company.company}</h2>
-          <div className="flex flex-wrap items-center gap-x-3 text-muted">
-            {website ? (
-              <a
-                className="inline-flex items-center gap-1 hover:underline"
-                href={website}
-                rel="noopener noreferrer"
-                target="_blank"
-              >
-                {domain} <ArrowUpRight size={16} aria-hidden />
-              </a>
-            ) : (
-              domain
-            )}
-            {domain && company.country && <span aria-hidden>·</span>}
-            {company.country}
-          </div>
+    <header className="mb-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-50">
+          <h2 className="text-[25px] leading-tight font-semibold tracking-tight">
+            {company.company}
+          </h2>
+          {identity && <p className="mt-1 text-sm text-(--muted)">{identity}</p>}
         </div>
+        {primary && (
+          <div className="flex items-center gap-2 text-[13px]">
+            <span className="text-(--muted)">Primary fit</span>
+            <Fit value={primary.fit} />
+          </div>
+        )}
       </div>
-      <div className="assessment-counts">
-        <h3>{plural(count, 'opportunity', 'opportunities')}</h3>
-        <span title={model?.model}>
-          {model ? plural(model.requests, 'model request') : 'No model request'}
+      <div className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-(--muted)">
+        <span className="font-medium text-(--ink)">
+          {plural(count, 'opportunity', 'opportunities')}
         </span>
+        <span aria-hidden>·</span>
+        <span>{model ? plural(model.requests, 'model request') : 'No model request'}</span>
+        {model && <span className="text-xs">({model.model})</span>}
+        {primary && (
+          <button
+            type="button"
+            className="text-accent hover:underline"
+            onClick={() => {
+              const detail = document.getElementById('opportunity-' + company.primary_index)
+              if (detail instanceof HTMLDetailsElement) {
+                detail.open = true
+                const question = detail.querySelector<HTMLButtonElement>(
+                  'button[data-copy-question]',
+                )
+                question?.focus({ preventScroll: true })
+                question?.scrollIntoView({ block: 'center' })
+              }
+            }}
+          >
+            Ask next <ArrowDown size={12} className="inline" aria-hidden />
+          </button>
+        )}
+        {company.evidence.length > 0 && (
+          <button
+            type="button"
+            className="text-accent hover:underline"
+            onClick={() => {
+              const heading = document.getElementById('source-heading')
+              heading?.focus({ preventScroll: true })
+              heading?.scrollIntoView({ block: 'start' })
+            }}
+          >
+            {plural(company.evidence.length, 'source passage')}{' '}
+            <ArrowDown size={12} className="inline" aria-hidden />
+          </button>
+        )}
       </div>
+      <p className="mt-1 text-[13px] text-(--muted)">
+        Updated{' '}
+        <time dateTime={company.updated_at} title={company.updated_at}>
+          {formatTime(company.updated_at)}
+        </time>
+      </p>
     </header>
   )
 }
@@ -113,22 +147,28 @@ function NoOpportunity({ company, onCite }: { company: CompanyDetail; onCite: Ci
 export function Assessment({ company }: { company: CompanyDetail }) {
   const [target, setTarget] = useState<CitationTarget | null>(null)
   return (
-    <article id="report">
+    <article
+      id="report"
+      className="px-4 pt-5 pb-12 text-sm text-(--ink) [overflow-wrap:anywhere] sm:px-7 sm:pt-7"
+    >
       <AssessmentHeader company={company} />
+      {company.opportunities.length > 1 && <Comparison company={company} />}
       {company.opportunities.length ? (
-        <Opportunities company={company} onCite={setTarget} />
+        <div className="space-y-3">
+          {company.opportunities.map((item, index) => (
+            <OpportunitySection
+              key={`${company.id}:${item.dataset}`}
+              primary={index === company.primary_index}
+              item={item}
+              index={index}
+              sources={company.evidence}
+              onCite={setTarget}
+            />
+          ))}
+        </div>
       ) : (
         <NoOpportunity company={company} onCite={setTarget} />
       )}
-      <p className="mt-6 flex flex-wrap gap-x-3 gap-y-1 text-sm text-muted">
-        <span>
-          Updated{' '}
-          <time dateTime={company.updated_at} title={company.updated_at}>
-            {formatTime(company.updated_at)}
-          </time>
-        </span>
-        {company.model && <span>Model · {company.model.model}</span>}
-      </p>
       <EvidenceExplorer sources={company.evidence} target={target} />
     </article>
   )

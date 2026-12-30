@@ -45,7 +45,7 @@ export function useCompanies(data: Company[]) {
   const [fit, setFit] = useState<Filter>('All')
   const [confidence, setConfidence] = useState('')
   const [order, setOrder] = useState<{ key: Heading; asc: boolean }>({
-    key: 'Updated',
+    key: 'Opportunities',
     asc: false,
   })
   const stats = useMemo(

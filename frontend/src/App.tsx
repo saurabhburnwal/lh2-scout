@@ -1,10 +1,11 @@
+import { ArrowUpRight, FileSpreadsheet, Play } from 'lucide-react'
 import { useState } from 'react'
 import { useCompanies } from './components/companies/useCompanies'
 import { Drawer } from './components/layout/Drawer'
 import { Navigation } from './components/layout/Navigation'
 import { ReviewDialog, type Action } from './components/layout/ReviewDialog'
 import { Activity } from './components/runs/Activity'
-import { Problem, Skeleton } from './components/ui/Controls'
+import { Button, Problem, Skeleton } from './components/ui/Controls'
 import { useRoute } from './hooks/useRoute'
 import { active, useWorkspace } from './hooks/useWorkspace'
 import { Companies } from './pages/Companies'
@@ -16,43 +17,72 @@ export default function App() {
   const [action, setAction] = useState<Action>()
   const [dispatching, setDispatching] = useState(false)
   const data = workspace.data
-  const asOf = workspace.dataUpdatedAt
   const controls = useCompanies(data?.companies ?? [])
+  const sheet = () => setAction('sheet')
   const show = (company: string, replace = false) =>
     navigate('/?company=' + encodeURIComponent(company), replace)
   return (
     <>
-      <Navigation
-        runs={runs}
-        navigate={navigate}
-        onAction={setAction}
-        runDisabled={dispatching || active(current)}
-      />
-      <main className={id ? 'workspace split' : 'workspace'}>
-        <div key={runs ? 'history' : 'companies'} className="wrap list-pane">
-          <h1>{runs ? 'Run history' : 'Partnership research'}</h1>
+      <Navigation runs={runs} navigate={navigate} />
+      <main className="wrap pb-16">
+        <div className="page-heading">
+          <div>
+            <h1>{runs ? 'Run history' : 'Partnership research'}</h1>
+            <p>
+              {runs
+                ? 'Compare scheduled scans, manual requests and Sheet updates.'
+                : 'Review potential datasets, check the evidence and plan your outreach.'}
+            </p>
+          </div>
+          <div className="actions flex items-center gap-2.5">
+            <Button onClick={sheet}>
+              <FileSpreadsheet className="text-accent" />
+              Open Sheet
+              <ArrowUpRight className="text-muted" />
+            </Button>
+            <Button
+              kind="primary"
+              disabled={dispatching || active(current)}
+              onClick={() => setAction('run')}
+            >
+              <Play size={15} />
+              Run now
+            </Button>
+          </div>
+        </div>
+        <div className="flex flex-col gap-5">
           {workspace.error && <Problem error={workspace.error} retry={workspace.refetch} />}
           {progress.error && <Problem error={progress.error} retry={progress.refetch} />}
-          {workspace.isPending && <Skeleton rows={6} />}
+          {workspace.isPending && (
+            <div className="surface">
+              <Skeleton rows={6} />
+            </div>
+          )}
           {data &&
             (runs ? (
-              <RunHistory data={data} current={current} asOf={asOf} />
+              <RunHistory data={data} current={current} />
             ) : (
               <>
-                <Activity run={current} asOf={asOf} />
-                <Companies asOf={asOf} controls={controls} selected={id} open={show} />
+                <Activity run={current} scheduled={data.last_schedule} />
+                <Companies
+                  controls={controls}
+                  total={data.companies.length}
+                  selected={id}
+                  open={show}
+                  sheet={sheet}
+                />
               </>
             ))}
         </div>
-        {id && (
-          <Drawer
-            id={id}
-            companies={controls.visible}
-            change={(newId) => show(newId, true)}
-            close={close}
-          />
-        )}
       </main>
+      {id && (
+        <Drawer
+          id={id}
+          companies={controls.visible}
+          change={(newId) => show(newId, true)}
+          close={close}
+        />
+      )}
       {action && (
         <ReviewDialog
           action={action}

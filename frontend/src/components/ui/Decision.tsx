@@ -1,18 +1,24 @@
+import { ArrowDownRight, ArrowUpRight, CircleHelp, Minus } from 'lucide-react'
 import { label } from '../../lib/format'
 
-export function Monogram({ name }: { name: string }) {
-  const letter = name.match(/[\p{L}\p{N}]/u)?.[0] ?? '·'
-  const shade = Array.from(name).reduce((sum, char) => sum + char.charCodeAt(0), 0) % 8
-  return (
-    <span className="initials" data-shade={shade} aria-hidden>
-      {letter.toUpperCase()}
-    </span>
-  )
+const choices = {
+  PRIORITIZE: { Icon: ArrowUpRight, color: 'text-[#126049] bg-[#e7f4ec]' },
+  INVESTIGATE: { Icon: Minus, color: 'text-[#865110] bg-[#fff3d9]' },
+  DEPRIORITIZE: { Icon: ArrowDownRight, color: 'text-[#9e3f36] bg-[#fcecea]' },
 }
 
 export function Fit({ value }: { value: string }) {
+  const { Icon, color } = Object.hasOwn(choices, value)
+    ? choices[value as keyof typeof choices]
+    : { Icon: CircleHelp, color: 'text-[#535d68] bg-[#f0f2f4]' }
   return (
-    <span className="fit" data-fit={value}>
+    <span
+      className={
+        'inline-flex w-fit items-center gap-1 rounded-[5px] px-2 py-1 text-[12px] font-medium leading-4 ' +
+        color
+      }
+    >
+      <Icon size={14} strokeWidth={2} aria-hidden />
       <span data-field="fit">{label(value)}</span>
     </span>
   )
@@ -21,10 +27,9 @@ export function Fit({ value }: { value: string }) {
 export function Confidence({ value }: { value: string }) {
   const level = ['LOW', 'MEDIUM', 'HIGH'].indexOf(value) + 1
   return (
-    <span className="inline-flex items-center gap-2.5">
+    <span className="inline-flex items-center gap-[7px] text-[13px] text-[#404b50]">
       {level > 0 && (
         <span className="signal" data-level={level} aria-hidden>
-          <i />
           <i />
           <i />
           <i />
