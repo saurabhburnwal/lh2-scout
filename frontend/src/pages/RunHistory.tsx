@@ -90,7 +90,7 @@ export function RunHistory({ data, current }: { data: Workspace; current?: Run }
               </label>
               <button
                 className="inline-flex min-h-9 items-center gap-1 text-[13px] text-muted hover:text-accent"
-                aria-label={ascending ? 'Sort newest first' : 'Sort oldest first'}
+                aria-label={ascending ? 'Started, sort newest first' : 'Started, sort oldest first'}
                 onClick={() => setAscending(!ascending)}
               >
                 Started <Arrow size={14} aria-hidden />
