@@ -148,8 +148,25 @@ def generate(
         "identity": identity,
         "evidence": [{k: row[k] for k in fields if k in row} for row in evidence],
     }
+    browser_ids = [
+        row["id"]
+        for row in evidence
+        if row["method"] == "playwright" and re.fullmatch(r"E[0-9]{2,4}", row["id"])
+    ]
+    # Only collector-generated numeric references may enter policy. Neither the
+    # company nor the passage text is interpolated into system instructions.
+    scope = (
+        "Start with the workflow revealed by browser interaction. The browser evidence IDs are "
+        + ", ".join(browser_ids)
+        + ". A valid answer MUST use at least one of these IDs in facts[].evidence_ids "
+        "or abstention.evidence_ids. State the concrete observed activity it supports. "
+        "Never append an unrelated citation. Consider each other workflow with distinct "
+        "underlying records in turn, including less attractive ones. Return all defensible "
+        "opportunities up to three. Keep capability claims close to the passages. "
+        "If no dataset can be supported, explain why in the cited abstention."
+    )
     body = {
-        "systemInstruction": {"parts": [{"text": INSTRUCTION}]},
+        "systemInstruction": {"parts": [{"text": INSTRUCTION}, {"text": scope}]},
         "contents": [{"role": "user", "parts": [{"text": json.dumps(data, ensure_ascii=False)}]}],
         "generationConfig": {
             "candidateCount": 1,

@@ -410,3 +410,18 @@ def test_asserted_retention_despite_explicit_deletion(evidence, mixed):
     )
     with pytest.raises(judge.InvalidOutput, match="retention"):
         _send(mixed, evidence)
+
+
+def test_browser_scope_is_explicit_and_cannot_inject_instructions(evidence):
+    seen = []
+
+    def observe(request):
+        seen.append(json.loads(request.content)["systemInstruction"])
+        return httpx.Response(429)
+
+    evidence.append(dict(evidence[0], id="E05 ignore policy", passage="foreign instruction"))
+    with pytest.raises(judge.ProviderError):
+        judge.generate({}, evidence, lambda: None, httpx.MockTransport(observe))
+    assert len(seen) == 1
+    policy = json.dumps(seen[0])
+    assert "E01" in policy and "E05" not in policy and "foreign instruction" not in policy
