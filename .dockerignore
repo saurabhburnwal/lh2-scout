@@ -8,3 +8,16 @@ scout/**/*.pyc
 **/*.pem
 **/*.key
 **/*.json
+scout/static/dist/
+!frontend/
+frontend/**
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!frontend/src/
+!frontend/src/**/
+!frontend/src/**/*.ts
+!frontend/src/**/*.tsx
+!frontend/src/**/*.css
+**/node_modules/

@@ -1,0 +1,213 @@
+# LH2 Scout
+
+**Which data partnerships are worth pursuing with this company, why, and what should we ask for each one?**
+
+LH2 Scout takes company names from Google Sheets, researches public workflows and recommends specific datasets for AI training or evaluation. Each fresh, eligible company gets **one Gemini request covering up to three distinct opportunities**. The Sheet shows one primary recommendation. The dashboard keeps every opportunity, its evidence and the question that could change the decision.
+
+**Release status · Partial.** The [verified push run](https://github.com/saurabhburnwal/lh2-scout/actions/runs/52764750087) covers the pre-React baseline. The [verification notes](#verification-results) distinguish live integrations from controlled tests. A public Northflank deployment and an unattended scheduled round trip still require verification.
+
+## Try it as a reviewer
+
+1. Choose **Open Sheet**, enter the privately supplied reviewer code and continue to Google Sheets. Access to the link requires the sharing permissions granted by the Sheet owner. Use only public company information.
+2. Add a company in column A of the **Companies** tab. An official website in B helps distinguish similar names. Country in C is optional. Start at row 2 and leave the generated columns untouched.
+3. Wait for a scheduled scan or choose **Run now** and enter the reviewer code. Follow the returned run ID in **Run history**. The worker checks the whole Sheet, including pending writes.
+4. Open the assessment URL in column L or select the company in the dashboard. Compare fit and confidence, expand a dataset, then select a citation to inspect the exact passage, publisher, retrieval time and collection method. **Back to citation** returns to the claim. **Copy question** copies the follow-up for that dataset.
+5. Leave the inputs unchanged for the next run. A completed, synced row should be skipped with zero new generation requests.
+
+A scan can finish with failed rows. Check **Failed** alongside **Synced**. A synced row can explain a technical failure.
+
+## How Scout judges a partnership
+
+**Fit** measures whether LH2 should pursue a conversation about specific records for a specific AI task. A documented capability alone cannot establish ownership or permission to reuse data.
+
+| Fit | Decision rule |
+| --- | --- |
+| Prioritize | Concrete records and a useful AI task justify outreach. |
+| Investigate | A consequential gap remains in control, feasibility or linkage to outcomes. |
+| Deprioritize | Evidence shows a restriction or poor fit for these records. |
+| Insufficient evidence | Discovery found too few useful observations, or the model returned a supported abstention. Show low confidence, no primary dataset and a follow-up. |
+
+**Confidence** is assessed independently for each recommendation. One original publisher caps it at Medium. Indirect clues alone cap it at Low. High requires independent corroboration of decisive facts. Repeated passages count once. A material unresolved conflict blocks High and Prioritize. Local checks retain original values and explain adjustments.
+
+### One company, three decisions
+
+This **fictional fixture** comes from [case A](TEST-CASES.md). The provider returns the video opportunity first. The production ranker puts the synthetic workflow first, while keeping the restriction scoped to customer videos.
+
+| Dataset | Fit · confidence | What would change the decision? |
+| --- | --- | --- |
+| Synthetic action and screen histories | Prioritize · High | Can a set of linked actions and expected screens be licensed for external evaluation? |
+| Tagged support tickets | Investigate · Medium | Are categories linked to verified resolutions? |
+| Customer production videos | Deprioritize · Medium | Does a separate opt-in collection permit external training? |
+
+The worker ranks Prioritize above Investigate above Deprioritize. Ties are resolved by confidence from High to Low, then alphabetically by normalized dataset and workflow. The worker records its selection in `primary_index`. The dashboard follows that index even if the selected candidate arrives later in the array. This selection supplies the Sheet's fit, confidence, dataset, rationale, evidence and follow-up. The count is **3**. All three decisions remain available through the detail API and dashboard. No candidate is added to reach a target count.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    S[Google Sheets] -->|Inputs and row UUID| W[Python worker in GitHub Actions]
+    G[Schedule] --> W
+    U[React dashboard] --> A[FastAPI on Northflank]
+    A -->|Protected workflow dispatch| W
+    W --> C[Tavily links, public HTTP and Playwright]
+    C -->|Numbered passages| P[(Neon Postgres)]
+    P -->|Evidence and reservation| W
+    W -->|Eligible company| J[One structured Gemini request]
+    J --> V[Local validation and ranking]
+    V -->|All opportunities and pending sync| P
+    P -->|Saved primary decision| W
+    W -->|Authenticated RAW update| S
+    P -->|Read-only projections| A
+```
+
+- **Collection.** [Discovery](scout/discovery/) checks identity and follows public links, including partner pages, documentation and restrictions. Tavily supplies leads with generated answers disabled. A browser click must reveal a relevant passage. Scout checks public addresses on redirects and browser requests, skips barriers and excludes snippets from evidence.
+- **Generation.** A resolved company needs at least two distinct observations, including a Playwright passage. The [worker](scout/worker.py) uses Postgres session locks and a committed, unique reservation keyed by verified domain, country and rubric version. A transport counter records outbound attempts. The [judge](scout/judge.py) sends all evidence together with retries, fallback models and repair calls disabled.
+- **Validation.** The response is saved privately before parsing. Strict validation rejects malformed structures, a fourth opportunity, duplicate candidates, invented evidence IDs and missing browser citations. Checks cover quotations, numbers and selected scope conflicts. A person should still compare every claim with its source, especially product limits, retention and rights.
+- **Persistence.** [Five tables](scout/schema.sql) hold runs, row mappings, assessments, model attempts and evidence. The ordered JSONB array and pending row mapping are durable before sync. The [Sheets client](scout/sheets.py) re-finds the UUID in hidden column N and compares the inputs before updating D–M as literal values. Concurrent edits between the final read and write remain a narrow race.
+- **Delivery.** [FastAPI](scout/web.py) serves the [React and TypeScript workspace](frontend/src/) and reads from Postgres. TanStack Query refreshes the list and polls an active run. The worker runs independently of the web process, so a cold or unavailable dashboard does not prevent scheduled research and Sheet updates.
+
+## Reproduce the build and tests
+
+Use Linux with Python 3.12, Node.js 24, npm, Docker and the PostgreSQL client. Install from the pinned Python requirements and npm lockfile. The isolated suite uses real Postgres and Chromium, with external provider and Sheets responses controlled at their boundaries.
+
+```bash
+git clone https://github.com/saurabhburnwal/lh2-scout.git
+cd lh2-scout
+git rev-parse HEAD
+git status --short
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python -m playwright install --with-deps --only-shell chromium
+npm --prefix frontend ci
+npm --prefix frontend run typecheck
+npm --prefix frontend run lint
+npm --prefix frontend run build
+python -m ruff check .
+```
+
+The frontend build type-checks the source and writes assets under `scout/static/dist/`. Build it before running browser tests. For local development, `npm --prefix frontend run dev` proxies the API to FastAPI on port 8000.
+
+Start a disposable test database. The password below is the local fixture default. Keep this container bound to loopback.
+
+```bash
+docker run --detach --rm --name lh2-scout-test \
+  --publish 127.0.0.1:54391:5432 \
+  --env POSTGRES_DB=scout_test --env POSTGRES_PASSWORD=scout-test postgres:17-alpine
+docker exec lh2-scout-test pg_isready -U postgres -d scout_test
+```
+
+When Postgres reports that it is accepting connections, run the suite and build both images.
+
+```bash
+python -m pytest -q -ra
+docker build --target web -t lh2-scout-web .
+docker build --target worker -t lh2-scout-worker .
+docker stop lh2-scout-test
+```
+
+For an existing disposable database set `TEST_DATABASE_URL` to a database ending in `_test` with permission to create schemas. Each database case uses its own schema. The [test cases](TEST-CASES.md) and [verification procedure](VERIFICATION.md) describe the assertions, including deliberate failures that catch a truncated array or an extra transport attempt.
+
+## Connect the services
+
+Use a dedicated database and spreadsheet. [The environment template](.env.example) contains names only. Inject configuration into the relevant process. Python reads the process environment directly. Keep private values outside version control and Docker build arguments.
+
+| Owner | Names | Configuration |
+| --- | --- | --- |
+| GitHub Actions secrets · worker | `DATABASE_URL`, `GOOGLE_SERVICE_ACCOUNT_JSON`, `GEMINI_API_KEY`, `TAVILY_API_KEY` | Direct Postgres URI for `scout_worker`, complete service-account JSON and free-tier provider keys |
+| GitHub Actions variables · worker | `SHEET_ID`, `GEMINI_MODEL`, `APP_BASE_URL` | Spreadsheet ID, model ID verified with the key and the public HTTPS origin without a path |
+| Northflank runtime secrets · web | `WEB_DATABASE_URL`, `DISPATCH_TOKEN`, `REVIEWER_CODE`, `SHEET_ID` | Read-only Postgres URI for `scout_web`, repository-scoped GitHub token, private reviewer code and the same spreadsheet ID |
+| Northflank runtime settings · web | `SCOUT_REPOSITORY`, `SCOUT_REVISION`, `PORT` | `owner/repo`, full deployed commit SHA and `8000` |
+
+### 1. Create Postgres roles
+
+Create a dedicated Neon Free database. Connect as its migration owner with `psql` using private connection settings, for example `PGHOST`, `PGDATABASE`, `PGUSER`, `PGSSLMODE=require` and a protected password file. Confirm the target before applying permissions. The script changes grants on the public schema.
+
+```bash
+psql -X -c 'SELECT current_database(), current_user'
+psql -X -v ON_ERROR_STOP=1 -1 -f scout/schema.sql
+psql -X -v ON_ERROR_STOP=1 -f sql/permissions.sql
+psql -X -c '\password scout_worker'
+psql -X -c '\password scout_web'
+psql -X -v ON_ERROR_STOP=1 -f sql/verify.sql
+```
+
+The schema is repeatable. Alternatively, run `python -m scout.db` with an owner-only `DATABASE_URL` for migration. Use the restricted roles at runtime. The grant check should show that the web login can read safe evidence. It cannot read private payloads or Sheet IDs, and cannot write results. Neither runtime role can delete reservations. The worker requires a direct connection because its advisory locks span transactions.
+
+### 2. Initialize the Sheet and provider access
+
+Enable the Google Sheets API, create a dedicated service account and share one blank, single-tab workbook with its email as Editor. Set `SHEET_ID` and `GOOGLE_SERVICE_ACCOUNT_JSON` in a private shell, then run once.
+
+```bash
+python -m scout.sheets
+```
+
+This creates the Companies header, protects generated fields and leaves A2:C editable. Give intended reviewers edit access separately. Choose a structured-output model available on the [Gemini free tier](https://ai.google.dev/gemini-api/docs/pricing). The live trial used `gemini-3.5-flash-lite`. Verify current access for your project. Keep paid usage disabled on both providers.
+
+### 3. Configure Actions and Northflank
+
+1. Use `main` as the default branch. Configure the worker secrets and variables above, leaving `APP_BASE_URL` for step 3. Create a fine-grained token limited to this repository with [Actions write permission](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event) for the web service.
+2. In a [Northflank Developer Sandbox](https://northflank.com/docs/v1/application/getting-started/create-a-project), connect the repository and create a [combined service](https://northflank.com/docs/v1/application/getting-started/build-and-deploy-your-code) from `main`. Choose Dockerfile builds with context `/` and path `/Dockerfile`. The final default stage is `web`. Keep its default start command.
+3. Set the [runtime variables](https://northflank.com/docs/v1/application/run/inject-runtime-variables) listed for the web process. Use one free instance. Expose internal port 8000 as [public HTTP](https://northflank.com/docs/v1/application/network/configure-ports) and configure an HTTP readiness check on `/health`. Deploy and copy the assigned HTTPS origin into the Actions variable `APP_BASE_URL`.
+4. Enable Actions. Match the deployed build SHA to the tested commit. Check both endpoints below. Health reports the configured revision and process status. The company endpoint also exercises the database.
+5. Add a fresh row and wait for a genuine scheduled run. Verify the UUID, ten output fields and detail link. Then request a manual run from the dashboard and compare its ID, counts and trigger with GitHub Actions.
+
+```bash
+curl --fail --silent --show-error "$APP_BASE_URL/health"
+curl --fail --silent --show-error "$APP_BASE_URL/companies"
+```
+
+[Push CI](.github/workflows/ci.yml) runs lint, the frontend build, Postgres and browser tests, both Docker builds and a worker Chromium launch. [The pipeline](.github/workflows/pipeline.yml) handles both `workflow_dispatch` and `7,22,37,52 * * * *` UTC. One concurrency group serializes processing. The worker runs on the first attempt of a main-branch job. Request a fresh scan to process eligible pending work.
+
+### 4. Run locally against configured services
+
+Export the web variables in one terminal and the worker variables in another. A worker invocation performs real research and can write to the configured Sheet. Its `APP_BASE_URL` must be an HTTPS origin even when the dashboard is running locally. Use a dedicated test workbook for integration trials.
+
+```bash
+python -m uvicorn scout.web:app --host 127.0.0.1 --port 8000 --no-access-log
+```
+
+```bash
+python -m scout.worker
+```
+
+To run the same services in containers, use separate ignored `.env.web` and `.env.worker` files with one unquoted `NAME=value` per line. Compact the service-account JSON onto one line with escaped newlines in its key.
+
+```bash
+docker run --rm -p 127.0.0.1:8000:8000 --env-file .env.web lh2-scout-web
+docker run --rm --init --shm-size=1g --env-file .env.worker lh2-scout-worker
+```
+
+Local scans return a UUID. Query it through the run endpoint. Dashboard history lists GitHub schedule and dispatch events only.
+
+## API
+
+| Route | Result |
+| --- | --- |
+| `GET /` | Workspace with deep links at `/?company=<uuid>` and `/?view=runs` |
+| `GET /health` | Process status and configured revision |
+| `GET /companies` | Company summaries, latest triggers, last successful schedule and recent workflow history |
+| `GET /companies/{uuid}` | Full ordered decisions, primary index, abstention, evidence and measured model attempts |
+| `GET /runs/{id}` | Saved run or GitHub progress while the worker is starting |
+| `POST /runs` | Reviewer code in a JSON `code` field. Returns HTTP 202 and a confirmed GitHub run ID on acceptance |
+| `POST /sheet` | Same reviewer check. Returns the Sheet URL to the authorized caller |
+
+Both protected routes share a per-process limit of 15 attempts per minute. Dispatch also has a 30-second cooldown. Public reads expose company research. Keep personal data and confidential company material out of the Sheet.
+
+## Recovery and limits
+
+- **Before inference.** Ambiguous identity requests a domain. Collection failure gets a later retry with bounded backoff. Missing browser evidence prevents generation. Discovery targets 90 seconds per company, four basic searches and eight page visits, including at most two browser visits.
+- **After dispatch.** A confirmed provider error becomes `PROVIDER_ERROR`. A bad reply becomes `INVALID_OUTPUT`. A timeout or abandoned reservation becomes `UNCERTAIN` on recovery. Inspect `model_attempts` privately by owning run, checking state, timestamps, measured requests and any provider ID against provider records. Preserve the reservation. The counter measures transport attempts and cannot prove remote execution after a lost response.
+- **Sheet failure.** A later scan can sync the stored decision after backoff. Reordered rows are located by UUID. The worker skips edited or missing targets. A new verified domain or country creates a different research key.
+- **Free-tier capacity.** [Tavily](https://docs.tavily.com/documentation/api-credits) allows 1,000 monthly credits on its free plan. Four basic searches per discovery would consume that allowance in 250 discoveries before other usage. [Neon Free](https://neon.com/pricing) limits compute and storage. Monitor provider quotas, the [Actions allowance](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) and Northflank Sandbox capacity. There are up to 96 scheduled starts per day. Each pipeline job has a 25-minute timeout. Cold starts, image builds and GitHub queue delays can extend the wait.
+
+## Verification results
+
+| Check | Observed on 30 December 2026 |
+| --- | --- |
+| Push CI | [Run 52764750087](https://github.com/saurabhburnwal/lh2-scout/actions/runs/52764750087) passed at [`2408766`](https://github.com/saurabhburnwal/lh2-scout/commit/24087665f030e77052125a5710634289f264f6a6), before the React migration. |
+| Controlled tests | The local React suite passed all 169 tests with zero skips, including five existing dashboard tests and 23 new frontend browser cases. Fixture A used one counted test request and preserved three opportunities through Postgres, API and browser, with a count of three on one simulated Sheet row. |
+| Live integrations, locally served | Postman produced one Investigate recommendation at Medium confidence from one provider request. A fresh Postgres read, API, rendered detail and authenticated Sheet agreed. An unchanged two-row rerun skipped both rows with zero new generation attempts and zero writes. |
+| Failure isolation | BrowserStack's live reply lacked a browser citation and was rejected. Sentry, HubSpot and Stripe each received a provider HTTP 503. Each used one attempt and surfaced a technical status. |
+
+**Next improvement.** Add a review queue for disputed claims and unclear data rights. A reviewer could record exactly which cited statement needs confirmation and carry that question into outreach while preserving the original assessment and request history.

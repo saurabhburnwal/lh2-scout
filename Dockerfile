@@ -12,10 +12,18 @@ COPY scout/ scout/
 USER scout
 CMD ["python","-m","scout.worker"]
 
+FROM node:24-bookworm-slim AS frontend
+WORKDIR /build/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
 FROM base AS web
 COPY requirements-web.txt .
 RUN pip install --no-cache-dir -r requirements-web.txt
 COPY scout/ scout/
+COPY --from=frontend /build/scout/static/dist/ scout/static/dist/
 USER scout
 EXPOSE 8000
 CMD ["sh","-c","exec python -m uvicorn scout.web:app --host 0.0.0.0 --port ${PORT:-8000} --no-access-log"]

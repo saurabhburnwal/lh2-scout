@@ -19,3 +19,9 @@ TODO.md
 AGENTS.md
 LH2-Scout-Final-Plan.md
 RELEASE.md
+node_modules/
+scout/static/dist/
+*.tsbuildinfo
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/tsconfig.json

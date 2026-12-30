@@ -1,0 +1,116 @@
+import { formatTime, label } from '../lib/format'
+import type { Run, Workspace } from '../types'
+import { RunLink, RunState } from '../components/runs/Activity'
+
+const fields = {
+  new_rows: 'New',
+  synced: 'Synced',
+  skipped: 'Skipped',
+  failed: 'Failed',
+  model_calls: 'Model calls',
+  opportunities: 'Opportunities',
+} as const
+const keys = Object.keys(fields) as (keyof typeof fields)[]
+
+function Latest({ title, run }: { title: string; run?: Run | null }) {
+  return (
+    <div className="min-w-0">
+      <h2 className="mb-2 text-[13px] font-medium text-muted">{title}</h2>
+      {run ? (
+        <>
+          <div className="mb-1 flex flex-wrap items-center gap-2">
+            <RunState run={run} /> <RunLink run={run} />
+          </div>
+          <span className="text-[13px] text-muted">
+            {formatTime(run.ended_at || run.started_at)}
+          </span>
+        </>
+      ) : (
+        <span className="text-sm">No run recorded</span>
+      )}
+    </div>
+  )
+}
+
+export function RunHistory({ data, current }: { data: Workspace; current?: Run }) {
+  const latest = (trigger: string) =>
+    current?.trigger === trigger ? current : data.runs.find((r) => r.trigger === trigger)
+  const history = current
+    ? [current, ...data.history.filter((r) => r.id !== current.id)]
+    : data.history
+  return (
+    <>
+      <div className="latest">
+        <Latest title="Latest manual run" run={latest('workflow_dispatch')} />
+        <Latest title="Latest scheduled run" run={latest('schedule')} />
+        <Latest title="Last successful schedule" run={data.last_schedule} />
+      </div>
+      <section className="surface">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4">
+          <h2 className="section-heading">Recent runs</h2>
+          <span className="fine">
+            Local time · {Intl.DateTimeFormat().resolvedOptions().timeZone}
+          </span>
+        </div>
+        <table className="records runs" aria-label="Recent scans">
+          <thead>
+            <tr>
+              <th>Workflow</th>
+              <th>Status</th>
+              <th>Time</th>
+              {keys.map((key) => (
+                <th key={key}>{fields[key]}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {history.map((run) => (
+              <tr key={run.id}>
+                <td>
+                  <div className="font-medium">{label(run.trigger)}</div>
+                  <RunLink run={run} />
+                </td>
+                <td>
+                  <RunState run={run} />
+                  <div className="fine mt-1">{run.stage}</div>
+                  {run.error && run.error !== run.stage && (
+                    <span className="text-xs text-critical">{run.error}</span>
+                  )}
+                </td>
+                <td className="run-times">
+                  {run.started_at ? (
+                    <span>
+                      Start ·{' '}
+                      <time dateTime={run.started_at} title={run.started_at}>
+                        {formatTime(run.started_at, 'seconds')}
+                      </time>
+                    </span>
+                  ) : (
+                    <span>Awaiting start time</span>
+                  )}
+                  {run.ended_at && (
+                    <span>
+                      End ·{' '}
+                      <time dateTime={run.ended_at} title={run.ended_at}>
+                        {formatTime(run.ended_at, 'seconds')}
+                      </time>
+                    </span>
+                  )}
+                </td>
+                {keys.map((key) => (
+                  <td key={key} className={key === 'failed' && run.failed ? 'text-critical' : ''}>
+                    <span className="mobile-key">{fields[key]}</span>
+                    {run[key] ?? '—'}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!history.length && (
+          <p className="px-6 py-12 text-center text-muted">No completed scans yet.</p>
+        )}
+      </section>
+    </>
+  )
+}
