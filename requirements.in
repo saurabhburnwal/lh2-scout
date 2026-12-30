@@ -1,0 +1,7 @@
+-r requirements-web.in
+google-auth
+requests
+beautifulsoup4
+tldextract
+playwright
+urllib3

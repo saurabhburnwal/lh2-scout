@@ -1,0 +1,10 @@
+**
+!requirements*.txt
+!scout/
+!scout/**
+scout/**/__pycache__/
+scout/**/*.pyc
+**/.env*
+**/*.pem
+**/*.key
+**/*.json
