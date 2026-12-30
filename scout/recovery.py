@@ -9,7 +9,7 @@ from uuid import UUID
 import psycopg
 
 from . import judge, retry
-from .db import connect, sources
+from .db import bounded_recovery, connect, sources
 from .generation import MAX_ATTEMPTS, deadline, model_name, packet_digest, reusable
 from .results import disposition
 
@@ -17,6 +17,7 @@ from .results import disposition
 def report(db, assessment_id=None):
     with db.transaction():
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        upgraded = bounded_recovery(db)
         rows = db.execute(
             """SELECT a.id,a.research_key,a.status,a.reason,a.next_retry,a.abstention,
             a.opportunities,a.collection,m.total_requests AS requests,m.state attempt_state,
@@ -35,7 +36,18 @@ def report(db, assessment_id=None):
             ) m ON true
             LEFT JOIN sheet_snapshots s ON s.sheet_id=%(sheet)s
             WHERE (%(id)s::uuid IS NULL OR a.id=%(id)s)
-            ORDER BY a.id""",
+            ORDER BY a.id"""
+            if upgraded
+            else """SELECT a.*, '{}'::jsonb AS collection, m.requests, m.state attempt_state,
+            m.payload, CASE WHEN m.owner IS NOT NULL THEN 1 END AS attempt_no,
+            false AS retry_eligible, CASE WHEN m.state='PROVIDER_ERROR' THEN 'legacy' END error_kind,
+            NULL AS generated, NULL AS authorized_at, NULL AS successful_generations,
+            (m.state='VALIDATED')::int AS validated_assessments, NULL AS http_status,
+            NULL AS stage, NULL AS elapsed_ms, NULL AS retry_after, NULL AS active,
+            EXISTS(SELECT 1 FROM sheet_rows r WHERE r.sheet_id=%(sheet)s
+            AND r.research_key=a.research_key AND r.state='pending') AS pending_sync
+            FROM assessments a LEFT JOIN model_attempts m USING(research_key)
+            WHERE (%(id)s::uuid IS NULL OR a.id=%(id)s) ORDER BY a.id""",
             {"sheet": os.environ["SHEET_ID"], "id": assessment_id},
         ).fetchall()
         output = []
@@ -99,7 +111,7 @@ def report(db, assessment_id=None):
                     status=row["status"],
                     attempts=row["requests"] or 0,
                     additional_calls=calls,
-                    remaining_slots=MAX_ATTEMPTS - (row["attempt_no"] or 0),
+                    remaining_slots=(MAX_ATTEMPTS if upgraded else 1) - (row["attempt_no"] or 0),
                     error_kind=row["error_kind"],
                     retry_eligible=bool(row["retry_eligible"]),
                     authorized_at=row["authorized_at"],
@@ -110,7 +122,10 @@ def report(db, assessment_id=None):
                     history=db.execute(
                         """SELECT attempt_no,requests,state,http_status,error_kind,
                         generated,retry_eligible,next_retry,dispatched_at,received_at
-                        FROM model_attempts WHERE research_key=%s ORDER BY attempt_no""",
+                        FROM model_attempts WHERE research_key=%s ORDER BY attempt_no"""
+                        if upgraded
+                        else """SELECT 1 AS attempt_no,requests,state,dispatched_at,received_at
+                        FROM model_attempts WHERE research_key=%s""",
                         (row["research_key"],),
                     ).fetchall(),
                     http_status=code,
@@ -133,6 +148,8 @@ def authorize_retry(db, assessment_id):
         def acquire(key):
             db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (key,))
 
+        if not bounded_recovery(db):
+            return False
         acquire("sheet-" + sheet)
         item = db.execute(
             "SELECT research_key FROM assessments WHERE id=%s", (assessment_id,)

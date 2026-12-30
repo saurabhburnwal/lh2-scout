@@ -17,6 +17,7 @@ def offline(monkeypatch):
         "GOOGLE_SERVICE_ACCOUNT_JSON",
         "DISPATCH_TOKEN",
         "TAVILY_API_KEY",
+        "SCOUT_COOLDOWN_SECONDS",
         "DATABASE_URL",
         "WEB_DATABASE_URL",
         "REVIEWER_CODE",
@@ -36,7 +37,7 @@ def offline(monkeypatch):
 
 
 @pytest.fixture
-def database(monkeypatch):
+def empty_database(monkeypatch):
     url = os.getenv(
         "TEST_DATABASE_URL", "postgresql://postgres:scout-test@localhost:54391/scout_test"
     )
@@ -48,9 +49,14 @@ def database(monkeypatch):
         try:
             monkeypatch.setenv("DATABASE_URL", dsn)
             monkeypatch.setenv("WEB_DATABASE_URL", dsn)
-            migrate()
-            migrate()
             with connect() as conn:
                 yield conn
         finally:
             admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+@pytest.fixture
+def database(empty_database):
+    migrate()
+    migrate()
+    return empty_database

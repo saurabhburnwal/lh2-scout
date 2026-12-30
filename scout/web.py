@@ -20,7 +20,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import validate_web
-from .db import connect
+from .db import bounded_recovery, connect
 from .judge import prose_review
 from .results import disposition, primary
 
@@ -93,15 +93,16 @@ def membership(db):
 
 
 def project(row):
+    scoped = "row_count" in row
     return {
         **{
             k: row[k]
             for k in ("id", "company", "domain", "country", "status", "reason", "updated_at")
         },
         **disposition(row),
-        "scope": "current" if row["row_count"] else "historical",
-        "sheet_row_count": row["row_count"] or 0,
-        "collection": row["collection"],
+        "scope": ("current" if row["row_count"] else "historical") if scoped else "unfiltered",
+        "sheet_row_count": (row["row_count"] or 0) if scoped else None,
+        "collection": row.get("collection", {}),
         "primary": primary(row),
         "opportunity_count": len(row["opportunities"]),
     }
@@ -111,27 +112,36 @@ def project(row):
 def companies():
     with connect(web=True) as db, db.transaction():
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        membership(db)
-        snapshot = db.execute("SELECT max(read_at) AS at FROM public_membership").fetchone()
-        rows = db.execute("""SELECT a.*,s.row_count,m.state attempt_state,
-            m.error_kind,m.retry_eligible,m.attempt_no FROM assessments a
-            JOIN public_membership s USING(research_key) LEFT JOIN public_attempts m USING(research_key)
-            ORDER BY a.updated_at DESC""").fetchall()
+        upgraded = bounded_recovery(db)
+        if upgraded:
+            membership(db)
+            snapshot = db.execute("SELECT max(read_at) AS at FROM public_membership").fetchone()
+            rows = db.execute("""SELECT a.*,s.row_count,m.state attempt_state,
+                m.error_kind,m.retry_eligible,m.attempt_no FROM assessments a
+                JOIN public_membership s USING(research_key) LEFT JOIN public_attempts m USING(research_key)
+                ORDER BY a.updated_at DESC""").fetchall()
+            scope = "current" if snapshot["at"] else "awaiting_snapshot"
+        else:
+            snapshot = {"at": None}
+            scope = "unfiltered"
+            rows = db.execute("""SELECT a.*,m.state attempt_state FROM assessments a
+                LEFT JOIN public_attempts m USING(research_key) ORDER BY a.updated_at DESC""").fetchall()
         runs = db.execute("""SELECT DISTINCT ON (trigger) * FROM runs
             WHERE trigger IN ('schedule','workflow_dispatch','external_cron') ORDER BY trigger, started_at DESC""").fetchall()
         scheduled = db.execute("""SELECT * FROM runs WHERE trigger='schedule' AND status='complete'
                                  ORDER BY started_at DESC LIMIT 1""").fetchone()
-        clean = db.execute("""SELECT * FROM runs WHERE trigger='schedule' AND status='complete'
-                AND failed=0 AND deferred=0 ORDER BY ended_at DESC LIMIT 1""").fetchone()
+        clean = db.execute("""SELECT * FROM runs r WHERE trigger='schedule' AND status='complete'
+                AND failed=0 AND coalesce((to_jsonb(r)->>'deferred')::int,0)=0
+                ORDER BY ended_at DESC LIMIT 1""").fetchone()
         completed = db.execute("""SELECT * FROM runs WHERE trigger IN ('schedule','workflow_dispatch','external_cron')
                 AND status='complete' ORDER BY ended_at DESC LIMIT 1""").fetchone()
         history = db.execute("""SELECT * FROM runs WHERE trigger IN ('schedule','workflow_dispatch','external_cron')
                                 ORDER BY started_at DESC LIMIT 40""").fetchall()
         return {
             "companies": [project(a) for a in rows],
-            "scope": "current" if snapshot["at"] else "awaiting_snapshot",
+            "scope": scope,
             "snapshot_at": snapshot["at"],
-            "sheet_row_count": sum(a["row_count"] for a in rows),
+            "sheet_row_count": sum(a["row_count"] for a in rows) if upgraded else None,
             "last_clean_schedule": run_summary(clean),
             "last_completed": run_summary(completed),
             "schedule": "Every 15 minutes at :07, :22, :37 and :52 UTC",
@@ -145,14 +155,17 @@ def companies():
 def company(company_id: UUID):
     with connect(web=True) as db, db.transaction():
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        membership(db)
-        row = db.execute(
-            """SELECT a.*,s.row_count,m.state attempt_state,
-            m.error_kind,m.retry_eligible,m.attempt_no FROM assessments a
-            LEFT JOIN public_membership s USING(research_key)
-            LEFT JOIN public_attempts m USING(research_key) WHERE a.id=%s""",
-            (company_id,),
-        ).fetchone()
+        upgraded = bounded_recovery(db)
+        if upgraded:
+            membership(db)
+            query = """SELECT a.*,s.row_count,m.state attempt_state,
+                m.error_kind,m.retry_eligible,m.attempt_no FROM assessments a
+                LEFT JOIN public_membership s USING(research_key)
+                LEFT JOIN public_attempts m USING(research_key) WHERE a.id=%s"""
+        else:
+            query = """SELECT a.*,m.state attempt_state FROM assessments a
+                LEFT JOIN public_attempts m USING(research_key) WHERE a.id=%s"""
+        row = db.execute(query, (company_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Assessment not found")
         key = row["research_key"]
@@ -166,10 +179,13 @@ def company(company_id: UUID):
             """SELECT owner,requests,state,model,dispatched_at,received_at,
             http_status,stage,elapsed_ms,retry_after,attempt_no,error_kind,retry_eligible,
             next_retry,successful_generations,validated_assessments
-            FROM public_attempts WHERE research_key=%s""",
+            FROM public_attempts WHERE research_key=%s"""
+            if upgraded
+            else """SELECT owner,requests,state,model,dispatched_at,received_at
+               FROM public_attempts WHERE research_key=%s""",
             (key,),
         ).fetchone()
-        if model:
+        if model and upgraded:
             model["attempts"] = db.execute(
                 """SELECT owner,attempt_no,requests,state,model,dispatched_at,received_at,
                    http_status,retry_after,elapsed_ms,stage,generated,error_kind,retry_eligible,

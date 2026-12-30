@@ -7,9 +7,10 @@ import uuid
 
 from psycopg.types.json import Jsonb
 
+from . import diagnostics, legacy
 from .admission import due
 from .config import validate_worker
-from .db import connect, lock, record, sources, stage
+from .db import bounded_recovery, connect, lock, record, sources, stage
 from .discovery import canonical_domain
 from .discovery import discover as collect_public
 from .generation import decide, valid_packet
@@ -35,16 +36,21 @@ def fingerprint(row):
 
 
 def recollect(item):
-    return item["status"] in TRANSIENT and item["collection"].get("round", 0) < 3 and due(item)
+    return (
+        item["status"] in TRANSIENT and item.get("collection", {}).get("round", 0) < 3 and due(item)
+    )
 
 
-def save_discovery(db, row, key, result, run_id):
+def save_discovery(db, row, key, result, run_id, upgraded, retry_index):
     previous = record(db, key)
-    round_number = 1 + (previous["collection"].get("round", 0) if previous else 0)
-    if previous:
-        # Never replace a packet that belongs to any generation reservation.
-        if db.execute("SELECT 1 FROM model_attempts WHERE research_key=%s", (key,)).fetchone():
-            raise RuntimeError("Reserved evidence is immutable")
+    round_number = 1 + (previous.get("collection", {}).get("round", 0) if previous else 0)
+    # Never replace a packet that belongs to any generation reservation.
+    if (
+        previous
+        and db.execute("SELECT 1 FROM model_attempts WHERE research_key=%s", (key,)).fetchone()
+    ):
+        raise RuntimeError("Reserved evidence is immutable")
+    if previous and upgraded:
         db.execute(
             """INSERT INTO collection_archive(research_key,run_id,prior_status,prior_reason,
                     prior_diagnostics,prior_retry,prior_evidence)
@@ -77,22 +83,24 @@ def save_discovery(db, row, key, result, run_id):
             next_retry=CASE WHEN %s<3 THEN now()+greatest(
             interval '10 minutes' * %s,%s * interval '1 second') END
             WHERE research_key=%s""",
-            (round_number, 2 ** (round_number - 1), result.get("retry_after", 0), key),
+            (round_number, 2 ** min(6, retry_index), result.get("retry_after", 0), key),
         )
-    diagnostics = {
-        field: result.get(field, 0) for field in ("visits", "browser_visits", "searches")
-    }
-    diagnostics["round"] = round_number
-    diagnostics["stage"] = result.get("stage", "collection")
-    diagnostics["failures"] = result.get("failures", [])
-    db.execute(
-        "UPDATE assessments SET collection=%s WHERE research_key=%s", (Jsonb(diagnostics), key)
-    )
-    db.execute(
-        """INSERT INTO collection_history(research_key,run_id,status,reason,diagnostics,next_retry)
-        SELECT research_key,%s,status,reason,collection,next_retry FROM assessments WHERE research_key=%s""",
-        (run_id, key),
-    )
+    if upgraded:
+        details = {
+            field: result.get(field, 0) for field in ("visits", "browser_visits", "searches")
+        }
+        details["round"] = round_number
+        details["retry_index"] = retry_index
+        details["stage"] = result.get("stage", "collection")
+        details["failures"] = result.get("failures", [])
+        db.execute(
+            "UPDATE assessments SET collection=%s WHERE research_key=%s", (Jsonb(details), key)
+        )
+        db.execute(
+            """INSERT INTO collection_history(research_key,run_id,status,reason,diagnostics,next_retry)
+            SELECT research_key,%s,status,reason,collection,next_retry FROM assessments WHERE research_key=%s""",
+            (run_id, key),
+        )
     db.execute("DELETE FROM evidence WHERE research_key=%s", (key,))
     with db.cursor() as cur:
         cur.executemany(
@@ -116,7 +124,7 @@ def map_row(db, sheet, row, fp, key):
     )
 
 
-def process(db, sheets, row, run_id, discover, transport):
+def process(db, sheets, row, run_id, discover, transport, upgraded, event):
     sheet = os.environ["SHEET_ID"]
     fp = fingerprint(row)
     with lock(db, "input-" + fp):
@@ -130,20 +138,20 @@ def process(db, sheets, row, run_id, discover, transport):
             (fp, sheet),
         ).fetchone()
         refresh = not cached or recollect(cached)
+        if cached:
+            event["retry_index"] = cached.get("collection", {}).get("retry_index", 0)
         if refresh:
             stage(db, run_id, "Collecting public evidence")
+            retry_index = cached["failures"] if cached else 0
+            event.update(collection="recollection" if cached else "fresh", retry_index=retry_index)
             try:
-                options = (
-                    {"retry": cached["collection"].get("round", 0)}
-                    if cached and discover is collect_public
-                    else {}
-                )
-                result = discover(row.company, row.website, row.country, **options)
+                result = discover(row.company, row.website, row.country, retry=retry_index)
             except Exception:  # noqa: BLE001 - isolate a single untrusted origin
                 result = {
                     "domain": "",
                     "status": "COLLECTION_INCOMPLETE",
                     "evidence": [],
+                    "failures": ["Collection error"],
                     "reason": "Public sources unavailable. Check the website or try later.",
                 }
             if result["status"] == "ELIGIBLE":
@@ -176,7 +184,8 @@ def process(db, sheets, row, run_id, discover, transport):
             wake = item and (
                 item["status"] == "EVALUATING"
                 or (
-                    item["status"] in {"DEFERRED", "PROVIDER_ERROR"}
+                    upgraded
+                    and item["status"] in {"DEFERRED", "PROVIDER_ERROR"}
                     and item["next_retry"] is not None
                     and due(item)
                 )
@@ -190,27 +199,34 @@ def process(db, sheets, row, run_id, discover, transport):
                     or not due(mapping)
                 )
             ):
+                diagnostics.observe(db, event, item)
+                diagnostics.skipped(event, item, mapping)
                 db.execute("UPDATE runs SET skipped=skipped+1 WHERE id=%s", (run_id,))
                 return
             with db.transaction():
                 if new:
-                    save_discovery(db, row, key, result, run_id)
+                    save_discovery(db, row, key, result, run_id, upgraded, retry_index)
                 if new or not same:
                     map_row(db, sheet, row, fp, key)
             evidence = sources(db, key)
             if wake or (new and result["status"] == "ELIGIBLE"):
-                decide(db, key, run_id, transport, evidence)
+                evaluate = decide if upgraded else legacy.decide
+                evaluate(db, key, run_id, transport, evidence, event)
             item = record(db, key)
+            diagnostics.observe(db, event, item)
+            if upgraded and item["status"] == "DEFERRED":
+                db.execute("UPDATE runs SET deferred=deferred+1 WHERE id=%s", (run_id,))
             if (
                 wake
                 and same
                 and mapping["updated_at"] >= item["updated_at"]
                 and (mapping["state"] == "synced" or not due(mapping))
             ):
+                diagnostics.skipped(event, item, mapping)
                 # The scan encountered a longer cooldown or a different model.
                 db.execute(
-                    "UPDATE runs SET skipped=skipped+1,deferred=deferred+%s WHERE id=%s",
-                    (int(item["status"] == "DEFERRED"), run_id),
+                    "UPDATE runs SET skipped=skipped+1 WHERE id=%s",
+                    (run_id,),
                 )
                 return
             stage(db, run_id, "Writing saved results")
@@ -218,6 +234,7 @@ def process(db, sheets, row, run_id, discover, transport):
             try:
                 acknowledged = sheets.write(row, output)
             except (SheetError, OSError):
+                event["sync"] = "pending"
                 db.execute(
                     """UPDATE sheet_rows SET state='pending', attempts=attempts+1,
                     next_retry=now()+interval '30 seconds'*power(2,least(attempts,7))
@@ -225,6 +242,7 @@ def process(db, sheets, row, run_id, discover, transport):
                     (sheet, row.uid),
                 )
                 raise
+            event["sync"] = "synced" if acknowledged else "stale"
             with db.transaction():
                 db.execute(
                     """UPDATE sheet_rows SET state=%s,updated_at=now(),next_retry=NULL
@@ -233,12 +251,11 @@ def process(db, sheets, row, run_id, discover, transport):
                 )
                 db.execute(
                     """UPDATE runs SET synced=synced+%s,skipped=skipped+%s,
-                    failed=failed+%s,deferred=deferred+%s WHERE id=%s""",
+                    failed=failed+%s WHERE id=%s""",
                     (
                         int(acknowledged),
                         int(not acknowledged),
                         int(item["status"] in FAILURES),
-                        int(item["status"] == "DEFERRED"),
                         run_id,
                     ),
                 )
@@ -248,6 +265,7 @@ def scan(db, sheets, run_id, discover, transport):
     sheet = os.environ["SHEET_ID"]
     # A second worker cannot publish an older snapshot over a newer one.
     with lock(db, "sheet-" + sheet):
+        upgraded = bounded_recovery(db)
         rows = list(sheets.read())
         uids = {r.uid for r in rows}
         if len(uids) != len(rows) or any(not Sheets._valid_uid(uid) for uid in uids):
@@ -264,11 +282,16 @@ def scan(db, sheets, run_id, discover, transport):
         }
         rows.sort(key=lambda r: r.uid not in pending)
         for row in rows:
+            event = diagnostics.start(run_id, row.uid)
             try:
-                process(db, sheets, row, run_id, discover, transport)
+                process(db, sheets, row, run_id, discover, transport, upgraded, event)
             except Exception as exc:  # noqa: BLE001 - continue independent rows
-                print("Row processing error:", type(exc).__name__, flush=True)
+                event["error_type"] = type(exc).__name__
                 db.execute("UPDATE runs SET failed=failed+1 WHERE id=%s", (run_id,))
+            finally:
+                diagnostics.emit(event)
+        if not upgraded:
+            return
         mappings = {
             (str(r["uid"]), r["fingerprint"]): r["research_key"]
             for r in db.execute(
@@ -293,6 +316,9 @@ def scan(db, sheets, run_id, discover, transport):
 
 def run(sheets, run_id, trigger, *, discover=collect_public, transport=None):
     with connect() as db:
+        # Match the migration lock through the lifetime of this direct connection.
+        # Concurrent workers share it, but the schema cannot change under a scan.
+        db.execute("SELECT pg_advisory_lock_shared(27392654)")
         db.execute(
             "INSERT INTO runs(id,trigger,revision) VALUES (%s,%s,%s)",
             (run_id, trigger, os.getenv("GITHUB_SHA", "local")),

@@ -1,3 +1,6 @@
+-- The owner runs this file in one transaction. Wait for active workers to finish.
+SELECT pg_advisory_xact_lock(27392654);
+
 CREATE TABLE IF NOT EXISTS runs (
  id text PRIMARY KEY,
  trigger text NOT NULL,

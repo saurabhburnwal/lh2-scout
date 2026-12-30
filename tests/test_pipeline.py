@@ -42,7 +42,7 @@ class LocalSheet:
                 200, json={"candidates": [{"content": {"parts": [{"text": response}]}}]}
             )
 
-        def lookup(name, url, country):
+        def lookup(name, url, country, *, retry):
             self.lookups.append(url)
             return (collect or _discover)(name, url)
 

@@ -83,7 +83,7 @@ def search(query: str, budget: Budget, *, exclude: str = "") -> list[str]:
                 budget.search_available = False
                 break
             delay = retry_seconds(response.headers.get("Retry-After"))
-            if response.status_code == 429 and (attempt or delay > 3):
+            if delay > 3 or (response.status_code == 429 and attempt):
                 budget.search_available = False
                 budget.retry_after = max(budget.retry_after, min(delay, 86400))
         except (httpx.HTTPError, ValueError, KeyError, TypeError):

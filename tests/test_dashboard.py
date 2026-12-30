@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 
 import httpx
 import pytest
@@ -63,6 +64,12 @@ def check_mixed_result(expected, attempts, db, api, ui, sheet):
 
 @pytest.fixture
 def served(database):
+    with serve_app() as host:
+        yield host
+
+
+@contextmanager
+def serve_app():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -349,3 +356,25 @@ def test_recovered_history_matches_database_after_two_503s(database, served, bro
             assert_counts(rows.nth(index), 1, validated, validated)
     finally:
         page.close()
+
+
+def test_previous_schema_scope_and_held_failure(empty_database, browser):
+    from test_pipeline import LocalSheet
+    from test_upgrade import original_schema
+
+    original_schema(empty_database)
+    sheet = LocalSheet(_row())
+    assert sheet.scan(httpx.Response(503))["failed"] == 1
+    with serve_app() as host:
+        page = browser.new_page(viewport={"width": 390, "height": 830})
+        try:
+            page.goto(host)
+            page.get_by_text("Showing all saved assessments.", exact=False).wait_for(timeout=5000)
+            page.locator("#rows a").first.click(timeout=5000)
+            report = page.locator("#report")
+            report.get_by_text("No automatic retry", exact=False).first.wait_for(timeout=5000)
+            assert "503" in report.inner_text()
+            assert not report.locator('[data-field="next_eligible"]').count()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        finally:
+            page.close()

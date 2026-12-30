@@ -1,5 +1,6 @@
 """Shared Gemini admission state. Caller holds the provider/model session lock."""
 
+import os
 from datetime import UTC, datetime
 from random import uniform
 
@@ -27,8 +28,17 @@ def feedback(db, model, status, retry_after=None):
         RETURNING streak""",
         (model,),
     ).fetchone()["streak"]
-    if streak >= 2 or retry_after:
-        delay = retry_after or uniform(0.8, 1) * min(3600, 120 * 2 ** min(5, max(0, streak - 2)))
+    # The default still permits an isolated unhinted rate limit. Operators can
+    # opt into an earlier pause for service unavailability on fragile models.
+    value = os.getenv("SCOUT_COOLDOWN_SECONDS", "").strip()
+    configured = int(value) if value.isdecimal() and len(value) <= 4 else 0
+    early_pause = status == 503 and 1 <= configured <= 3600
+    threshold = 1 if early_pause else 2
+    if streak >= threshold or retry_after:
+        seconds = configured if early_pause else 120
+        delay = retry_after or uniform(0.8, 1) * min(
+            3600, seconds * 2 ** min(12, max(0, streak - threshold))
+        )
         db.execute(
             """UPDATE provider_health SET next_eligible=now()+%s * interval '1 second'
             WHERE provider='gemini' AND model=%s""",

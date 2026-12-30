@@ -132,7 +132,7 @@ def _scan(folder, rows, run_id, action="ok", trigger="schedule", entered=None, r
                 raise SheetError("Fixture acknowledgement lost")
             return True
 
-    def discover(company, website, country):
+    def discover(company, website, country, *, retry):
         domain = canonical_domain(website)
         _log(folder, "lookups", domain)
         return _discover(company, domain)

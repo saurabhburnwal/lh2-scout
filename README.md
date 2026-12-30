@@ -4,7 +4,7 @@
 
 LH2 Scout takes company names from Google Sheets, researches public workflows and recommends specific datasets for AI training or evaluation. **One structured Gemini response covers up to three distinct opportunities.** The Sheet shows one primary recommendation. The dashboard keeps every opportunity, its evidence and the question that could change the decision.
 
-**Local revision.** [Bounded recovery](#recovery-and-limits) is under local verification. The hosted examples and historical results below predate this change. Production migration and deployment remain on hold.
+**Upgrade status.** [Bounded recovery](#recovery-and-limits) requires a separate owner-approved database migration. Until then, existing installations keep the single-attempt limit. The hosted examples below predate this change.
 
 **[Open LH2 Scout](https://p01--lh2-scout--bptpx2drc5zq.code.run/)** · [Compare two live PostHog opportunities](https://p01--lh2-scout--bptpx2drc5zq.code.run/?company=72fd1807-db27-432d-9682-0cba26e2807a)
 
@@ -157,7 +157,9 @@ The schema is repeatable. Alternatively, run `python -m scout.db` with an owner-
 
 #### Upgrade an existing installation
 
-After deployment approval, pause new scans and let existing workers finish. Take a recoverable database backup. Apply the schema, permissions and verification SQL above as owner, preserving existing role passwords. Verify the private attempt counts and grants before enabling the new worker and web revision together. Never mix the old single-row writer with the multi-attempt schema. A rollback must preserve all attempt history and keep dispatch paused until the writer can read that history.
+The web app and worker detect the installed schema without creating tables or changing grants. Before migration the API labels all saved assessments `unfiltered`, with unknown Sheet row counts. The dashboard keeps existing links available and identifies this scope. Each key still has one reservation. A partial installation stops the scan before Sheet access and returns a database error for the assessment list. Schema changes take an exclusive advisory lock shared by active workers.
+
+After migration approval, pause new scans and let existing workers finish. Take a recoverable database backup. Apply the schema, permissions and verification SQL above as owner, preserving existing role passwords. Verify the private attempt counts and grants before enabling the new worker and web revision together. Never mix the old single-row writer with the multi-attempt schema. A rollback must preserve all attempt history and keep dispatch paused until the writer can read that history.
 
 Until the first complete scan saves a workbook snapshot, the dashboard distinguishes an unknown membership from an empty Sheet. A migration grants no automatic legacy retries. See [targeted recovery](#recover-an-existing-provider-failure).
 
@@ -256,14 +258,14 @@ Two 503 responses followed by one valid three-opportunity response produce total
 
 ### Read-only recovery report
 
-Use the migrated database with an authorized, private operator connection in `DATABASE_URL` and the configured `SHEET_ID` and `GEMINI_MODEL`. Run this in the worker environment. The web role has no access to receipts.
+Use an authorized, private operator connection in `DATABASE_URL` and the configured `SHEET_ID` and `GEMINI_MODEL`. Run this in the worker environment. The web role has no access to receipts.
 
 ```bash
 python -m scout.recovery --dry-run
 python -m scout.recovery --dry-run --id "$ASSESSMENT_UUID"
 ```
 
-The command opens a repeatable-read, read-only transaction. It emits assessment UUIDs, membership, status, category, measured requests, safe timing, next action and eligibility. A null membership means no completed snapshot is available. `additional_calls` counts follow-up requests for the next eligible scan, at most one per key and zero for terminal outcomes. `remaining_slots` reports unused reservation slots. Unused capacity alone never grants permission to retry. The report never contacts a provider, opens the Sheet, changes a decision or prints a receipt.
+The command works on both schema versions and opens a repeatable-read, read-only transaction. Before migration it reports one available slot per key, unknown membership and no provider retries. It emits assessment UUIDs, membership, status, category, measured requests, safe timing, next action and eligibility. A null membership means no completed snapshot is available. `additional_calls` counts follow-up requests for the next eligible scan, at most one per key and zero for terminal outcomes. `remaining_slots` reports unused reservation slots. Unused capacity alone never grants permission to retry. The report never contacts a provider, opens the Sheet, changes a decision or prints a receipt.
 
 | Persisted condition | What happens on a scan |
 | --- | --- |
@@ -277,7 +279,11 @@ The command opens a repeatable-read, read-only transaction. It emits assessment 
 | Uncertain or interrupted ownership | Check the owner and provider accounting privately. Never redispatch automatically. |
 | Pending Sheet write | Retry the saved projection on its own schedule, with a fresh UUID and input check. |
 
-A positive provider delay or two consecutive responses in the set 429, 500, 502, 503 and 504 pause new inference for the configured Gemini model. All 429s contribute to this shared cooldown, even when exhausted quota blocks further retries for the affected key. With no hint, the second response starts a roughly two-minute pause, doubling up to an hour with jitter. A lone unhinted 429 permits the next company. Workers serialize admission through response storage under a database lock. Due pending rows go first. A real eligible company tests recovery, with a bounded pause if its worker dies. Service recovery clears the streak. The workflow never waits out a cooldown.
+By default, a positive provider delay or two consecutive responses in the set 429, 500, 502, 503 and 504 pause new inference for the configured Gemini model. All 429s contribute to this shared cooldown, even when exhausted quota blocks further retries for the affected key. With no hint, the second response starts a roughly two-minute pause, doubling up to an hour with jitter. A lone unhinted 429 permits the next company. Workers serialize admission through response storage under a database lock. Due pending rows go first. A real eligible company tests recovery, with a bounded pause if its worker dies. Service recovery clears the streak. The workflow never waits out a cooldown.
+
+For an earlier pause on service unavailability, pass `SCOUT_COOLDOWN_SECONDS` to the migrated worker process. An integer from 1 to 3600 enables a pause after the first HTTP 503 and sets the initial backoff before jitter. Missing or invalid values retain the default policy. A valid provider delay takes precedence. The checked-in workflow uses the default.
+
+Each scan logs one JSON event per input with an opaque correlation ID, collection mode, retry index, evidence counts, stage, outcome, HTTP attempts for this row, and Sheet sync status. A cached row can have a previous provider status and zero new requests. A skip reason distinguishes sync backoff from collection or provider delays. The `new_rows` counter includes recollections. Discovery passes the persisted failure count to the browser planner, which rotates through fresh pairs of documents on longer lists.
 
 The generation schema limits citations to the packet and requires an exact browser observation tied to an unsorted candidate fact or the abstention. Existing saved decisions still require a supported inline browser citation. The original candidate fields remain the public and Sheet projections. The detail view flags questionable historical wording for human review without silently replacing it. Text checks are conservative heuristics. Review meaning, consent, scope and linkage against the cited sources.
 
@@ -297,8 +303,8 @@ The middle command changes database eligibility only. It sends no provider reque
 
 ### Rollout and rollback for the owner
 
-1. Keep the release hold until authorized. Back up the database and record both previous image digests. Pause new scans and let active owners finish. The migration changes the attempt key to include its ordinal. Apply the schema as migration owner, then apply and verify grants as in [Create Postgres roles](#1-create-postgres-roles). Keep the worker on a direct session connection. Confirm the web role can select safe membership and cannot read snapshots, archives, raw attempts or Sheet IDs.
-2. Run the dry report. Check the configured workbook, model and database alignment privately. Release the worker first. Allow a separately authorized complete scan to establish the first snapshot before switching the web image. The first scan can spend normal collection and generation budgets.
+1. Before an authorized database upgrade, back up the database and record both previous image digests. Pause new scans and let active owners finish. The migration changes the attempt key to include its ordinal. Apply the schema as migration owner, then apply and verify grants as in [Create Postgres roles](#1-create-postgres-roles). Keep the worker on a direct session connection. Confirm the web role can select safe membership and cannot read snapshots, archives, raw attempts or Sheet IDs.
+2. Run the dry report. Check the configured workbook, model and database alignment privately. Use compatible worker and web images. Allow a separately authorized complete scan to establish the first snapshot. The first scan can spend normal collection and generation budgets.
 3. Check the number of current assessment keys separately from Sheet UUIDs. A full validated read replaces the scoped membership atomically. Edits, deletions and aliases retain historical deep links. A failed read leaves the previous snapshot intact. Before the first snapshot, the API reports `awaiting_snapshot`.
 4. Verify GitHub's default branch, enabled workflow, event, job step, revision and matching worker run ID. Manual dispatch and push CI cannot demonstrate a scheduled execution. A completed scan can include failures. A clean scheduled scan has zero failures and zero newly deferred writes. Skips prove no new work on those rows.
 5. For rollback, pause inference and keep the migrated tables, views, grants, reservations and receipts. Use only images compatible with multiple attempts per key. Keep older workers stopped. Recheck the report and pending writes before resuming.

@@ -44,7 +44,7 @@ export interface Company {
   reason: string
   updated_at: string
   category?: string
-  scope?: 'current' | 'historical'
+  scope?: 'unfiltered' | 'current' | 'historical'
   next_action?: string
   next_eligible?: string | null
   collection?: { stage?: string; visits?: number; browser_visits?: number; searches?: number }
@@ -120,7 +120,7 @@ export interface Workspace {
   last_clean_schedule?: Run | null
   last_completed?: Run | null
   schedule?: string
-  scope?: 'current' | 'awaiting_snapshot'
-  sheet_row_count?: number
+  scope?: 'unfiltered' | 'current' | 'awaiting_snapshot'
+  sheet_row_count?: number | null
   history: Run[]
 }

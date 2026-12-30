@@ -75,7 +75,7 @@ export function ReviewDialog({ action, close, onStart, setDispatching }: Props) 
         </div>
         <p className="mt-2 text-sm leading-relaxed text-muted">
           {run
-            ? 'Scan new, edited and due rows and retry pending Sheet updates. Spent model attempts stay closed.'
+            ? 'Scan new and edited rows, resume eligible retries and finish pending Sheet updates. Closed failures stay on hold.'
             : 'Add a company name, website and optional country to the research queue.'}
         </p>
         {url ? (

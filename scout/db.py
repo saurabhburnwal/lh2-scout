@@ -44,8 +44,30 @@ def sources(db, key):
 
 def migrate():
     with connect() as conn, conn.transaction():
-        conn.execute("SELECT pg_advisory_xact_lock(27392654)")
         conn.execute(Path(__file__).with_name("schema.sql").read_text())
+
+
+def bounded_recovery(db):
+    """Detect the installed schema, independently of the runtime role's grants.
+
+    Never interpret a permissions error or a partial upgrade as a legacy database.
+    The old writer requires a unique reservation per research key.
+    """
+    flags = db.execute("""
+        SELECT to_regclass('public_attempt_history') IS NOT NULL AS history,
+               to_regclass('public_membership') IS NOT NULL AS membership,
+               to_regclass('collection_archive') IS NOT NULL AS archive,
+               to_regclass('collection_history') IS NOT NULL AS collections,
+               to_regclass('provider_health') IS NOT NULL AS provider,
+               to_regclass('sheet_snapshots') IS NOT NULL AS snapshots,
+               EXISTS (SELECT FROM pg_attribute WHERE attrelid='model_attempts'::regclass
+                       AND attname='attempt_no' AND NOT attisdropped) AS slots,
+               EXISTS (SELECT FROM pg_attribute WHERE attrelid='runs'::regclass
+                       AND attname='validated_assessments' AND NOT attisdropped) AS counters
+    """).fetchone()
+    if any(flags.values()) and not all(flags.values()):
+        raise psycopg.ProgrammingError("Incomplete recovery schema")
+    return flags["slots"]
 
 
 if __name__ == "__main__":

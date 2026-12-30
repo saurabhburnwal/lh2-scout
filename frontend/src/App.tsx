@@ -64,11 +64,14 @@ export default function App() {
             ) : (
               <>
                 <Activity run={current} scheduled={data.last_schedule} cleanScheduled={data.last_clean_schedule} />
+                {data.scope === 'unfiltered' && (
+                  <p className="text-muted">Showing all saved assessments. Some may no longer be in the Sheet.</p>
+                )}
                 {data.scope === 'awaiting_snapshot' && (
                   <p className="text-muted">Waiting for a complete Sheet read to confirm current rows.</p>
                 )}
                 <Companies
-                  sheetRows={data.scope === 'current' ? data.sheet_row_count : undefined}
+                  sheetRows={data.scope === 'current' ? data.sheet_row_count ?? undefined : undefined}
                   controls={controls}
                   total={data.companies.length}
                   selected={id}

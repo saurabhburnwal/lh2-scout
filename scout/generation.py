@@ -205,7 +205,7 @@ def _reserve(db, key, run_id, model, prior, evidence):
     return number
 
 
-def _generate(db, key, run_id, transport, evidence, item, prior, model):
+def _generate(db, key, run_id, transport, evidence, item, prior, model, event):
     number = _reserve(db, key, run_id, model, prior, evidence)
     if number is None:
         return None
@@ -221,6 +221,8 @@ def _generate(db, key, run_id, transport, evidence, item, prior, model):
             if not changed:
                 raise RuntimeError("Generation already reserved")
             db.execute("UPDATE runs SET model_calls=model_calls+1 WHERE id=%s", (run_id,))
+
+        event["model_attempts"] = 1
 
     stage(db, run_id, "Evaluating opportunities")
     identity = {field: item[field] for field in ("company", "domain", "country")}
@@ -293,7 +295,7 @@ def _generate(db, key, run_id, transport, evidence, item, prior, model):
     return saved
 
 
-def decide(db, key, run_id, transport, evidence):
+def decide(db, key, run_id, transport, evidence, event):
     """Under the research lock, always resume validation before considering a dispatch."""
     prior = db.execute(
         """SELECT attempt_no,state,model,retry_eligible,payload,generated,packet_digest FROM model_attempts
@@ -363,7 +365,7 @@ def decide(db, key, run_id, transport, evidence):
             )
             return
         with lock(db, "provider-gemini-" + model):
-            saved = _generate(db, key, run_id, transport, evidence, item, prior, model)
+            saved = _generate(db, key, run_id, transport, evidence, item, prior, model, event)
         if saved is None:
             return
     number = saved["attempt_no"]
@@ -381,6 +383,11 @@ def decide(db, key, run_id, transport, evidence):
             stage="validation",
         )
         return
+    complete(db, key, run_id, decision, number)
+
+
+def complete(db, key, run_id, decision, number):
+    """Persist one validated decision, even when it contains several opportunities."""
     items = decision["opportunities"]
     with db.transaction():
         db.execute(
@@ -394,6 +401,12 @@ def decide(db, key, run_id, transport, evidence):
                 key,
             ),
         )
+        if number is None:
+            db.execute("UPDATE model_attempts SET state='VALIDATED' WHERE research_key=%s", (key,))
+            db.execute(
+                "UPDATE runs SET opportunities=opportunities+%s WHERE id=%s", (len(items), run_id)
+            )
+            return
         db.execute(
             """UPDATE model_attempts SET state='VALIDATED',stage='validated',generated=true
                WHERE research_key=%s AND attempt_no=%s""",
