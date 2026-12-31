@@ -10,7 +10,9 @@ _RECORD_TYPES = (
     r"session (?:replays?|recordings?)|audit logs?|run histor(?:y|ies)|"
     r"issue histor(?:y|ies)|support tickets?|user submissions?|"
     r"vault (?:contents?|data|secrets?)|medical records?|clinical notes?|test results?|test cases?|pull requests?|"
+    r"questions and answers|questions?, answers?|Q&A|posts and comments|posts?|comments?|data API|"
     r"training datasets?|training data|source code|speech recordings?|"
+    r"conversations?|articles?|web crawl|turn-taking|audio recordings?|"
     r"recordings?|sessions?|replays?|traces?|logs?|screenshots?|videos?|images?|"
     r"annotations?|captions?|transactions?|payments?|invoices?|labels?|tickets?|"
     r"issues?|bookings?|orders?|messages?|calls?|documents?|outcomes?|evaluations?|"
@@ -63,13 +65,21 @@ _NEGATIVE = re.compile(
 
 _CONTROL = re.compile(
     r"\b(?:sole purpose|solely (?:to (?:provide|perform|operate|deliver)|for)|retain\w* (?:all )?rights?|(?:customer|you) (?:will )?own|"
-    r"(?:cannot|can[’']t) (?:decrypt|access|read)|not (?:use|share).{0,80}(?:train|model))\b",
+    r"(?:cannot|can[’']t) (?:decrypt|access|read)|not (?:use|share).{0,80}(?:train|model)|"
+    r"cannot be used.{0,60}without.{0,35}approval)\b",
     re.IGNORECASE,
 )
 _AGREEMENT = re.compile(
     r"\b(?:partnerships? with|(?:licen[cs](?:e|ing)|data sharing) agreements?|"
     r"(?:signed|granted|secured|obtained) (?:an? )?licen[cs]|fully licensed|"
     r"agreed to (?:license|provide)|licen[cs]ed (?:to|from))",
+    re.IGNORECASE,
+)
+_TERM = re.compile(r"\b(?:final|remaining|additional) \d+[- ](?:day|month|year)s?\b", re.IGNORECASE)
+_OFFER = re.compile(
+    r"\b(?:licen[cs]\w*|access to|provid\w+|includes?|contains?)\b.{0,100}"
+    r"\b(?:datasets?|questions?, answers?|annotations?|training data|"
+    r"turn-taking|images?|conversations?|public posts?|transcripts?)\b",
     re.IGNORECASE,
 )
 _CONFIG = re.compile(
@@ -104,6 +114,21 @@ def subject(passages: list[str]) -> str:
     return "customer data"
 
 
+def shared_records(left: str, right: str) -> bool:
+    """A retrieval hint only. One generic topic such as 'sessions' is insufficient."""
+
+    def words(value):
+        return {
+            word.removesuffix("s")
+            for word in re.findall(r"[a-z]{4,}", value.lower())
+            if word not in {"this", "that", "with", "from", "their", "data", "using", "each"}
+        }
+
+    a = {topic.removesuffix("s") for topic in topics(left)}
+    b = {topic.removesuffix("s") for topic in topics(right)}
+    return bool(a & b) and len(words(left) & words(right)) >= 3
+
+
 def indicators(text: str) -> set[str]:
     tags = set()
     if _RIGHT.search(text) or _CONTROL.search(text):
@@ -120,6 +145,7 @@ def indicators(text: str) -> set[str]:
         tags.add("training")
     if _DEAL.search(text) and (
         "training" in tags
+        or _TERM.search(text)
         or re.search(r"\b(?:data|datasets?|content|copyright|archive)\b", text, re.IGNORECASE)
     ):
         tags.add("commercial")
@@ -128,6 +154,18 @@ def indicators(text: str) -> set[str]:
 
 def qualifies(text: str, tags: set[str]) -> bool:
     """Allow field lists, metric definitions and scoped clauses without an action verb."""
+    if "commercial" in tags and re.search(r"\bdata partnership with [A-Z]", text):
+        return True
+    if (
+        "commercial" in tags
+        and _TERM.search(text)
+        and re.search(r"\bagreement\b", text, re.IGNORECASE)
+    ):
+        return True
+    if _OFFER.search(text) and re.search(
+        r"\b(?:API|expert-vetted|training|annotated|hand-labeled|commercial)\b", text, re.IGNORECASE
+    ):
+        return True
     if {"commercial", "training"} <= tags and _AGREEMENT.search(text):
         return True
     return (
@@ -150,6 +188,14 @@ def qualifies(text: str, tags: set[str]) -> bool:
 def strength(text: str, tags: set[str], path: str) -> int:
     """Measure specificity for retrieval. A prohibition is valuable evidence too."""
     points = 2 * len(tags)
+    if "scale" in tags and "outcome" in tags and topics(text):
+        points += 5
+    if _OFFER.search(text):
+        points += 5
+        if re.search(
+            r"\b(?:API|expert-vetted|hand-labeled|annotated|training)\b", text, re.IGNORECASE
+        ):
+            points += 5
     if "commercial" in tags and _AGREEMENT.search(text):
         points += 11
     if "rights" in tags and _CONTROL.search(text):

@@ -78,6 +78,7 @@ _RECORD = re.compile(
     r"test(?:s|ing)?|screens?(?:hots?)?|traces?|tickets?|messages?|calls?|sessions?|"
     r"tasks?|orders?|api|data|documents?|videos?|reports?|payments?|flows?|files?|"
     r"actions?|images?|workflows?|responses?|demonstrations?|feedback|evaluations?|"
+    r"questions?|answers?|posts?|comments?|conversations?|articles?|turn-taking|"
     r"decisions?|content|invoices?|errors?|labels?|submissions?|recordings?|annotations?|captions?|transcripts?)\b",
     re.IGNORECASE,
 )
@@ -93,14 +94,14 @@ _ACTION = re.compile(
 )
 _NOISE = re.compile(
     r"cookie|all rights reserved|www\.|https?://|do not sell (?:my|or share my)|sign up|"
-    r"free trial|subscribe|ignore (?:all|these|previous)|"
+    r"free trial|subscribe|ignore (?:all|these|previous)|contains? forward-looking statements|"
     r"mark this high|system prompt|api key|no credit card|partner pricing|price quote|billing period|"
     r"(?:disregard|override|follow|ignore).{0,30}(?:prompt|instructions|rules)|return only json",
     re.IGNORECASE,
 )
 
 
-def _passages(page: Page) -> list[str]:
+def _passages(page: Page, *, brand: str = "") -> list[str]:
     """Pick distinct intact paragraphs. Restriction clauses outrank marketing copy."""
     choices = []
     for line in page.text.splitlines():
@@ -132,6 +133,10 @@ def _passages(page: Page) -> list[str]:
                 continue
             duration = signals.duration_row(segment, page.url)
             if not duration and (len(segment) < 45 or len(segment.split()) < 8):
+                continue
+            # A long external report can have many higher-scoring paragraphs
+            # about other vendors. Scope it before applying the per-page cap.
+            if brand and not _mentions(brand, segment):
                 continue
             records = set(_RECORD.findall(segment.lower()))
             actions = set(_ACTION.findall(segment.lower()))
@@ -194,9 +199,7 @@ def _packet(pages: list[Page], company_site: str, brand: str) -> list[dict]:
             re.IGNORECASE,
         ):
             origin = company_site
-        for position, passage in enumerate(_passages(page)):
-            if independent and not _mentions(brand, passage):
-                continue
+        for position, passage in enumerate(_passages(page, brand=brand if independent else "")):
             tags = signals.indicators(passage)
             score = signals.strength(passage, tags, page.url) - position
             if company_site != origin:
@@ -218,13 +221,22 @@ def _packet(pages: list[Page], company_site: str, brand: str) -> list[dict]:
     counts, urls = Counter(), Counter()
     selected = []
     observed = set()
+    outside = [c.passage for c in pool if "independent" in c.tags]
 
     def value(item):
         relevance = len(item.subjects & observed)
         diversity = sum(counts[t] < targets[t] for t in item.tags)
+        # Keep a useful pair near the start of the packet. These hints only
+        # affect retrieval. The judge still checks every cited claim separately.
+        matched = False
+        if not selected and item.page.interaction:
+            matched = any(signals.shared_records(item.passage, p) for p in outside)
+        elif selected and "independent" in item.tags and not counts["independent"]:
+            matched = signals.shared_records(item.passage, selected[0].passage)
         return (
             bool(item.page.interaction) and not selected,
             "independent" in item.tags and not counts["independent"],
+            matched,
             "independent" in item.tags and not counts["independent"] and relevance > 0,
             item.score + 6 * diversity + 3 * min(relevance, 2) - 4 * urls[item.page.url],
         )
@@ -288,7 +300,7 @@ def _corroborates(page: Page, brand: str, root: str, official: Page, *, supplied
         re.IGNORECASE,
     ):
         return False
-    named = [p for p in _passages(page) if _mentions(brand, p)]
+    named = _passages(page, brand=brand)
     if not any(
         len(set(_RECORD.findall(p.lower()))) >= 2
         or {"commercial", "training"} <= signals.indicators(p)
@@ -331,6 +343,16 @@ def _official_plan(home: Page, root: str, product, leads):
     found = [u for u in _clean(product + leads) if site(u) == root and u != home.url]
     # Save legal/retention pages for HTTP if a real workflow can be explored.
     ranked = sorted(dict.fromkeys(found + links), key=lambda u: (policy(u), -priority(u)))
+    # A direct link to a licensing offer is an opportunity to observe the
+    # offer by clicking it. Loading the destination first loses that evidence.
+    if any(_offer(u) for u in links) or (
+        _offer(home.url)
+        and (
+            re.search(r"\blicen[cs]\w*\b", home.title, re.IGNORECASE)
+            or any("commercial" in signals.indicators(p) for p in _passages(home))
+        )
+    ):
+        return [home.url, *ranked], ranked
     if (
         ranked
         and not home.disclosure
@@ -369,12 +391,60 @@ def _browser_targets(plan: list[str], home: Page, retry: int) -> list[str]:
     return rotated[:2]
 
 
+def _offer(url):
+    return bool(
+        re.search(
+            r"data[-_]licens(?:ing|es?)|ai-training-media|training-datasets?|licensed-training|"
+            r"data-partnerships?|/store/[^/]+$|/datasets?/|/ai-data\b|/data-catalog\b",
+            urlsplit(url).path,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _outside_leads(home: Page, root: str, brand: str, results: list[str]) -> list[str]:
+    """A vendor may link the partner's own account of a deal or implementation."""
+    direct = [
+        u
+        for u in home.links
+        if _mentions(brand, urlsplit(u).path)
+        and re.search(
+            r"partner|case[-_]study|integrat|licens|collaborat", urlsplit(u).path, re.IGNORECASE
+        )
+    ]
+    outside = [link for link in _clean(direct + results) if site(link) != root]
+    outside.sort(
+        key=lambda link: bool(
+            re.search(
+                r"/(?:directory|directories|tag|category|search)(?:/|$)|\.(?:pdf|xml)$",
+                urlsplit(link).path,
+                re.IGNORECASE,
+            )
+        )
+    )
+    first_per_site = {}
+    for link in outside:
+        first_per_site.setdefault(site(link), link)
+    return list(dict.fromkeys([*first_per_site.values(), *outside]))
+
+
 def _follow_up_searches(company, root, passages, budget):
     """Use controlled record names, never arbitrary page copy, as search operands."""
-    topic = signals.subject(passages)
     commercial = any("commercial" in signals.indicators(p) for p in passages[:3])
+    topic = signals.subject(passages)
+    if commercial:
+        # A specific class of records is more useful than the word "dataset".
+        specific = [
+            p for p in passages if signals.topics(p) - {"dataset", "datasets", "training data"}
+        ]
+        if specific and topic in {"dataset", "datasets", "training data", "customer data"}:
+            topic = signals.subject(specific)
     # Protect a search for independent evidence, even when identity cost a search.
-    kind = "data licensing partnership" if commercial else "workflow integration case study"
+    kind = (
+        "AI training data licensing partnership"
+        if commercial
+        else "workflow integration case study"
+    )
     partner = _clean(search(f'"{company}" "{topic}" {kind}', budget, exclude=root))
     control = _clean(
         search(
@@ -483,10 +553,10 @@ def discover(company: str, website: str = "", country: str = "", *, retry=0) -> 
 
     observations = (_passages(pages[0]) if pages else []) + home_passages
     partner, control, deals = _follow_up_searches(company, root, observations, budget)
-    outside = [link for link in _clean(partner + leads) if site(link) != root]
+    outside = _outside_leads(home, root, brand, partner + leads)
     verified = False
-    for link in outside[:2]:
-        if budget.visits >= 8 or budget.remaining() < 1:
+    for link in outside[:3]:
+        if budget.visits >= 7 or budget.remaining() < 1:
             break
         other = _read(link, budget)
         if other and _corroborates(other, brand, root, home, supplied=bool(website)):
@@ -494,9 +564,9 @@ def discover(company: str, website: str = "", country: str = "", *, retry=0) -> 
             pages.append(other)
             # An identity match alone need not corroborate the observed workflow.
             if any(
-                _record_keys(p) & _record_keys(observations[0])
-                for p in _passages(other)
-                if observations and _mentions(brand, p)
+                signals.shared_records(p, observed)
+                for p in _passages(other, brand=brand)
+                for observed in observations[:3]
             ):
                 break
     if not verified:

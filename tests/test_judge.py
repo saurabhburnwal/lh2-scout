@@ -697,3 +697,12 @@ def test_misattribution_rejected_once_across_storage_and_sync(database, mixed):
     assert detail["status"] == sheet[0] == "INVALID_OUTPUT"
     assert "rationale.citation" in detail["reason"]
     assert detail["opportunity_count"] == 0 and not sheet[1] and not sheet[2]
+
+
+def test_evidence_is_assessed_before_confidence(evidence):
+    fields = judge.packet_schema(evidence)["$defs"]["Opportunity"]["properties"]
+    assert list(fields).index("facts") < list(fields).index("confidence")
+    assert "same" in fields["facts"]["description"]
+    assert "source_group" in fields["confidence"]["description"]
+    assert "independent" in fields["confidence"]["description"]
+    assert "outreach" in fields["fit"]["description"]

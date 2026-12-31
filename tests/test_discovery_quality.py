@@ -298,3 +298,94 @@ def test_inert_disclosures_leave_a_click_for_an_article_on_the_same_host(sites):
     assert result["browser_visits"] == 2
     assert result["evidence"][0]["passage"] == REVEAL
     assert result["evidence"][0]["url"] == HOME + "guides/history"
+
+
+def test_named_partner_material_survives_a_long_report():
+    unrelated = [
+        f"Service {n} retains all rights in customer data solely to provide "
+        "the requested identity verification services."
+        for n in range(20)
+    ]
+    report = Page(OTHER, "Case study", "\n".join([*unrelated, LAB]))
+    rows = _packet(
+        [official("docs", REVEAL, interaction="Show sessions"), report],
+        "juniper-testworks.com",
+        "junipertestworks",
+    )
+    assert [row["passage"] for row in rows] == [REVEAL, LAB]
+
+
+def test_explicit_data_offer_is_opened_from_the_official_page(sites):  # noqa: F811
+    offer = HOME + "data-licensing/"
+    docs = HOME + "docs/export-fields"
+    sites.docs[HOME] = TITLE + '<main><a href="/data-licensing/">Data licensing</a></main>'
+    sites.docs[offer] = (
+        TITLE + "<main>Our training dataset includes labeled images and expert annotations "
+        "available under a commercial license.</main>"
+    )
+    sites.docs[docs] = (
+        TITLE + "<main>Our image export contains object labels and expert review outcomes.</main>"
+    )
+    sites.leads = [docs]
+    result = discover("Juniper Testworks", HOME)
+    assert result["status"] == "ELIGIBLE"
+    assert result["evidence"][0]["method"] == "playwright"
+    assert result["evidence"][0]["url"] == offer
+    assert result["browser_visits"] == 2
+
+
+def test_weak_topic_match_does_not_hide_independent_workflow(sites):  # noqa: F811
+    import json
+
+    from assessment_cases import MIXED
+
+    from scout import judge
+
+    weak = "https://unrelated.com/history"
+    sites.docs[weak] = (
+        "<p>Juniper Testworks manages conference sessions and exports reports on ticket sales.</p>"
+        f'<a href="{HOME}">Website</a>'
+    )
+    sites.leads = [weak, OTHER]
+    result = discover("Juniper Testworks", HOME)
+    rows = result["evidence"]
+    assert rows[0]["passage"] == REVEAL and rows[1]["passage"] == LAB
+    assert result["visits"] <= 8 and result["browser_visits"] <= 2 and result["searches"] <= 4
+    item = json.loads(MIXED)["opportunities"][1]
+    item["facts"] = [{"claim": row["passage"], "evidence_ids": [row["id"]]} for row in rows[:2]]
+    reply = {
+        "browser_observation": {"id": "E01", "target": 0, "claim": REVEAL},
+        "opportunities": [item],
+        "abstention": None,
+    }
+    assert judge.parse(json.dumps(reply), rows)["opportunities"][0]["confidence"] == "HIGH"
+    item["confidence"] = "MEDIUM"
+    assert judge.parse(json.dumps(reply), rows)["opportunities"][0]["confidence"] == "MEDIUM"
+    item["confidence"] = "HIGH"
+    item["facts"].pop()
+    assert judge.parse(json.dumps(reply), rows)["opportunities"][0]["confidence"] == "MEDIUM"
+
+
+def test_first_party_partner_link_is_checked_before_search_summaries(sites):  # noqa: F811
+    press = "https://lab-signal.org/news/juniper-testworks-partnership"
+    sites.docs[HOME] += f'<a href="{press}">Read the partner announcement</a>'
+    sites.docs[press] = sites.docs[OTHER]
+    sites.leads = [f"https://summary-{i}.org/directory" for i in range(4)]
+    for link in sites.leads:
+        sites.docs[link] = "<p>Generic product directory</p>"
+    result = discover("Juniper Testworks", HOME)
+    assert result["evidence"][1]["passage"] == LAB
+    assert result["evidence"][1]["url"] == press
+    assert result["visits"] <= 8
+    sites.docs[press] = TITLE + f"<main>Press Release<p>{LAB}</p></main>"
+    repeat = discover("Juniper Testworks", HOME)
+    assert not any(e["url"] == press for e in repeat["evidence"])
+
+
+def test_time_limited_deal_and_restriction_precede_corporate_boilerplate():
+    deal = "The final 60-day period of the agreement starts today. River Lab will continue to pay Juniper."
+    terms = "Our Data API terms prohibit commercial use of these posts without prior approval."
+    noise = (
+        "This press release contains forward-looking statements and data in our quarterly reports."
+    )
+    assert set(_passages(official("news/data-licensing", noise, deal, terms))) == {deal, terms}

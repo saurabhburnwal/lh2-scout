@@ -147,6 +147,31 @@ def packet_schema(evidence):
         "use its own directly supporting evidence ID."
     )
     opportunity = defs["Opportunity"]["properties"]
+    # Ground the recommendation before selecting its fit and confidence.
+    defs["Opportunity"]["properties"] = {
+        key: opportunity[key] for key in ("dataset", "workflow", "ai_task", "facts", *opportunity)
+    }
+    opportunity["facts"]["description"] = (
+        "For the same specific dataset, compare first-party evidence with a second "
+        "source_group. Cite each direct, distinct observation in its own fact. "
+        "Include actual use by a partner and any material restrictions when documented. "
+        "Skip unrelated product or brand mentions."
+    )
+    opportunity["fit"]["description"] = (
+        "PRIORITIZE means the evidence justifies outreach about specific useful records. "
+        "It does not grant permission. INVESTIGATE when availability, linkage or control "
+        "is materially uncertain. DEPRIORITIZE requires a demonstrated barrier or poor fit."
+    )
+    opportunity["confidence"]["description"] = (
+        "Confidence measures support for this specific recommendation, separate from fit. "
+        "HIGH requires direct independent corroboration of decisive facts about the same "
+        "records across different source_group values, with no material conflict. "
+        "One original source caps confidence at MEDIUM. Indirect clues alone mean LOW."
+    )
+    opportunity["confidence_reason"]["description"] = (
+        "State briefly what the cited observations agree on or where support is missing. "
+        "Keep new facts, quantities and permission claims out of this explanation."
+    )
     opportunity["rationale"]["description"] = (
         "One conditional sentence under 300 characters. Name the concrete dataset "
         "using at least two specific terms from its cited facts and say what behavior "
