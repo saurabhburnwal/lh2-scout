@@ -11,6 +11,7 @@ from difflib import SequenceMatcher
 from email.utils import parsedate_to_datetime
 from itertools import combinations
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
@@ -717,6 +718,36 @@ def _check_explanation(item, rows, path):
     _check_rationale(item, rows, path + ".rationale")
 
 
+def _named_product_hypothesis(item, sentence, rows):
+    """A cited product name can contain 'Licensing' without asserting permission."""
+    title = re.fullmatch(r"((?:[A-Z][\w-]+ ){2,4}Licensing) datasets?", item.dataset)
+    if not title or not re.fullmatch(
+        re.escape(item.dataset) + r" could evaluate [a-zA-Z -]+\.?", sentence
+    ):
+        return False
+    name = title[1]
+    task = sentence[len(item.dataset) :]
+    if (
+        _RIGHTS.search(task)
+        or _INDEFINITE.search(task)
+        or any(pattern.search(task) for pattern in _CAPABILITIES)
+        or re.search(
+            r"\b(and|but|or|transfer|provide|grant|allow|purchase|retain)\b", task, re.IGNORECASE
+        )
+    ):
+        return False
+    # The cited source must itself name the product as the provider of the
+    # records. A title invented in the output cannot suppress a rights check.
+    return any(
+        re.match(re.escape(name) + r" (?:provides|offers|delivers|includes)\b", fact.claim)
+        and re.search(r"\bdatasets?\b", fact.claim, re.IGNORECASE)
+        and fact.claim in _observations(row["passage"])
+        for fact in item.facts
+        for row in rows
+        if row["id"] in fact.evidence_ids
+    )
+
+
 def _check_rationale(item, rows, path):
     """Legacy decisions can express the open question in their separate limitation."""
     text = item.rationale
@@ -750,7 +781,11 @@ def _check_rationale(item, rows, path):
             if _NUMBER.search(sentence):
                 _check_claim(sentence, best, path)
             continue
-        if _RIGHTS.search(sentence) or _INDEFINITE.search(sentence) or _NUMBER.search(sentence):
+        if (
+            (_RIGHTS.search(sentence) and not _named_product_hypothesis(item, sentence, scoped))
+            or _INDEFINITE.search(sentence)
+            or _NUMBER.search(sentence)
+        ):
             _check_claim(sentence, best, path)
             continue
         terms = _support_terms(sentence)
@@ -879,7 +914,110 @@ def with_scorecards(items: list[dict], evidence: list[dict]) -> list[dict]:
     ]
 
 
-def _evaluate(item: Opportunity, index: dict, path: str) -> tuple[dict, list[dict]]:
+def _partnership_context(context, direct, subject):
+    """Relate an exact announcement to two independently cited dataset facts.
+
+    The announcement supplies neither a vote for confidence nor a dataset fact.
+    The producer and the named recipient must each describe the workflow.
+    """
+    text = context["passage"]
+    match = re.search(r"\bour data partnership with ([A-Z][A-Za-z0-9-]{2,})(?=[,.]|$)", text)
+    if (
+        not match
+        or context["method"] != "playwright"
+        or not context.get("interaction")
+        or len(_sentences(text)) != 1
+        or _INDIRECT.search(text)
+        or _UNCERTAIN.search(text)
+        or _HYPOTHESIS.search(text)
+        or _BARRIER.search(text)
+        or _NEGATIVE.search(text)
+        or _RIGHTS.search(text)
+        or re.search(
+            r"\b(?:ended|expired|planned|former|pending|terminated|cancelled|canceled|denied)\b",
+            text,
+            re.IGNORECASE,
+        )
+    ):
+        return False
+    partner = match[1]
+    origin = context["source_group"]
+    vendor = re.sub(r"(?:inc|corp|ltd)$", "", origin.split(".")[0], flags=re.IGNORECASE)
+    if len(vendor) < 3:
+        return False
+
+    def authentic(row):
+        host = urlsplit(row.get("url", "")).hostname
+        return host == row.get("publisher") and host in {
+            row["source_group"],
+            "www." + row["source_group"],
+        }
+
+    if not authentic(context):
+        return False
+    for supplier in direct:
+        offer = supplier["passage"]
+        if (
+            supplier["source_group"] != origin
+            or not authentic(supplier)
+            or not re.search(r"\bthis partnership\b", offer, re.IGNORECASE)
+            or not re.search(rf"\b{re.escape(partner)}\b", offer)
+            or _NEGATIVE.search(offer)
+        ):
+            continue
+        for recipient in direct:
+            group = recipient["source_group"]
+            use = recipient["passage"]
+            if (
+                group == origin
+                or not authentic(recipient)
+                or partner.lower() not in group.split(".")
+                or not re.search(rf"\b{re.escape(partner)}\b", use)
+                or not re.search(r"\b(?:access|receiv\w+|uses?|obtained)\b", use, re.IGNORECASE)
+                or _NEGATIVE.search(use)
+                or not all(
+                    re.search(rf"\b{re.escape(vendor)}\b", s, re.IGNORECASE) for s in (offer, use)
+                )
+            ):
+                continue
+            # Brand and deal words cannot establish a shared record type.
+            common = subject - _terms(f"{vendor} {partner} data partnership")
+            shared = common & _terms(offer) & _terms(use)
+            records = {"api", "image", "transcript", "recording", "annotation", "log", "post"}
+            if (
+                shared & records
+                and len(shared) >= 2
+                and _corroborated([supplier, recipient], common)
+            ):
+                return True
+    return False
+
+
+def _api_conditions(cited, index):
+    """Find same-page restrictions for an explicitly named API, without adding points."""
+    named_api = re.compile(r"\b[A-Z][\w-]+ API\b")
+    sources = {
+        (row["url"], name)
+        for row in cited
+        if row.get("url")
+        for name in named_api.findall(row["passage"])
+    }
+    for row in index.values():
+        if row in cited:
+            continue
+        for sentence in _observations(row["passage"]):
+            if "?" in sentence or not _restricted(sentence):
+                continue
+            if any((row.get("url"), name) in sources for name in named_api.findall(sentence)):
+                approval = re.search(
+                    r"\bcommercial (?:use|purposes?) without (?:[\w’'-]+ ){0,3}approval\b",
+                    sentence,
+                    re.IGNORECASE,
+                )
+                yield row["id"], bool(approval)
+
+
+def _evaluate(item: Opportunity, index: dict, path: str, browser=None) -> tuple[dict, list[dict]]:
     result = item.model_dump()
     flags, adjustments = [], []
     result.update(
@@ -892,12 +1030,22 @@ def _evaluate(item: Opportunity, index: dict, path: str) -> tuple[dict, list[dic
     subject = _terms(item.dataset + " " + item.workflow)
     cited = []
     direct = []
+    context = None
+    exact = []
     for i, fact in enumerate(item.facts):
         where = f"{path}.facts.{i}"
         rows = _references(fact.evidence_ids, index, where)
         _inline_sources(fact.claim, rows, where + ".claim")
         _check_claim(fact.claim, rows, f"{where}.claim")
         if any(not subject & _terms(r["passage"]) for r in rows):
+            if (
+                browser
+                and not context
+                and fact.evidence_ids == [browser.id]
+                and fact.claim == browser.claim == rows[0]["passage"]
+            ):
+                context = (where, rows[0])
+                continue
             raise InvalidOutput(where + ".claim.scope")
         cited.extend(rows)
         for row in rows:
@@ -917,7 +1065,11 @@ def _evaluate(item: Opportunity, index: dict, path: str) -> tuple[dict, list[dic
                 # An unrelated adjacent sentence must not create apparent
                 # agreement between two sources or hide a syndicated repeat.
                 direct.append({**row, "passage": observation})
+                if len(rows) == 1 and fact.claim == observation:
+                    exact.append(direct[-1])
 
+    if context and not _partnership_context(context[1], exact, subject):
+        raise InvalidOutput(context[0] + ".claim.scope")
     _check_explanation(item, cited, path)
     # A separate product's terms cannot silently override this dataset. Check for
     # omitted counter-evidence only when the passage matches the dataset itself.
@@ -927,6 +1079,15 @@ def _evaluate(item: Opportunity, index: dict, path: str) -> tuple[dict, list[dic
     supporting = [row for row in cited if _terms(row["passage"]) & subject]
     barrier = any(_has_barrier(row["passage"], subject) for row in supporting)
     conflict = bool(_CONFLICT.search(item.limitation + " " + item.confidence_reason))
+    notices = []
+    for eid, conditional in _api_conditions(cited, index):
+        if conditional:
+            notices.append(
+                f"{eid} requires approval for commercial use. Confirm the applicable terms."
+            )
+        else:
+            flags.append(f"Check the API restriction in {eid}.")
+            conflict = True
     for row in index.values():
         if row in cited or not _has_barrier(row["passage"], dataset):
             continue
@@ -959,7 +1120,8 @@ def _evaluate(item: Opportunity, index: dict, path: str) -> tuple[dict, list[dic
         result["confidence_reason"] = reason
         adjustments.append(f"Confidence capped at {cap}. {reason}")
     result["scorecard"] = scorecard(result, index)
-    return result, cited
+    result["scorecard"]["blockers"].extend(dict.fromkeys(notices))
+    return result, [*cited, context[1]] if context else cited
 
 
 def _compare(items: list[dict], item: dict, path: str):
@@ -1006,7 +1168,10 @@ def parse(raw: str, evidence: list[dict]) -> dict:
                 _check_claim(sentence, rows, "abstention.reason")
     for number, candidate in enumerate(decision.opportunities):
         path = f"opportunities.{number}"
-        item, cited = _evaluate(candidate, index, path)
+        browser = decision.browser_observation if isinstance(decision, WireDecision) else None
+        item, cited = _evaluate(
+            candidate, index, path, browser if browser and browser.target == number else None
+        )
         _compare(items, item, path)
         items.append(item)
         citations.extend(cited)

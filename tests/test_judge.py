@@ -706,3 +706,162 @@ def test_evidence_is_assessed_before_confidence(evidence):
     assert "source_group" in fields["confidence"]["description"]
     assert "independent" in fields["confidence"]["description"]
     assert "outreach" in fields["fit"]["description"]
+
+
+def licensing_offer():
+    claim = "Aurora Data Licensing provides tagged dialogue datasets to investigators."
+    item = json.loads(MIXED)["opportunities"][1]
+    item.update(
+        dataset="Aurora Data Licensing datasets",
+        workflow="Aurora Data Licensing",
+        facts=[{"claim": claim, "evidence_ids": ["E01"]}],
+        rationale="Aurora Data Licensing datasets could evaluate dialogue understanding.",
+        limitation="Transfer to other labs remains unverified.",
+        confidence_reason="One product description covers the records.",
+    )
+    return item, [source("E01", claim, "playwright")]
+
+
+def test_cited_licensing_product_in_evaluation_hypothesis():
+    item, rows = licensing_offer()
+    result = _send({"opportunities": [item], "abstention": None}, rows)
+    actual = result["opportunities"][0]
+    assert actual["confidence"] == "MEDIUM"
+    assert actual["rationale"] == item["rationale"]
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Aurora Data Licensing datasets could evaluate dialogue and grant external rights.",
+        "Aurora Data Licensing datasets could evaluate dialogue and sell the data.",
+        "Aurora Data Licensing datasets could evaluate dialogue and retain it forever.",
+        "Aurora Data Licensing datasets could evaluate 800 transcripts.",
+        "Aurora Data Licensing datasets could evaluate dialogue. We own the records.",
+        "Unrelated Data Licensing datasets could evaluate dialogue understanding.",
+        "Aurora Data Licensing datasets could evaluate dialogue and share records externally.",
+    ],
+)
+def test_licensing_title_does_not_support_new_assertions(sentence):
+    item, rows = licensing_offer()
+    item["rationale"] = sentence
+    with pytest.raises(judge.InvalidOutput, match="rationale"):
+        _send({"opportunities": [item], "abstention": None}, rows)
+
+
+def scoped_partnership():
+    context = "We are sharing an update about our data partnership with Silverlake."
+    buyer = "Silverlake has access to Northwind's Catalog API for structured audio transcripts."
+    supplier = (
+        "With this partnership, our Catalog API gives Silverlake access to "
+        "structured audio transcripts on Northwind."
+    )
+    rows = [
+        source("E01", context, "playwright", "northwind.com"),
+        source("E02", buyer, "http", "silverlake.net"),
+        source("E03", supplier, "http", "northwind.com"),
+    ]
+    for row in rows:
+        row["url"] = "https://" + row["publisher"] + "/" + row["id"]
+    rows[0]["interaction"] = "Clicked partnership update"
+    item = json.loads(MIXED)["opportunities"][1]
+    item.update(
+        dataset="Northwind audio transcripts",
+        workflow="Access to structured transcripts via the Catalog API",
+        rationale="Structured audio transcripts could evaluate transcription errors.",
+        confidence_reason="Producer and recipient describe the same audio transcripts.",
+        limitation="Other uses remain unverified.",
+        facts=[{"claim": r["passage"], "evidence_ids": [r["id"]]} for r in rows],
+    )
+    return {
+        "browser_observation": {"id": "E01", "target": 0, "claim": context},
+        "opportunities": [item],
+        "abstention": None,
+    }, rows
+
+
+def test_clicked_partnership_context_needs_two_direct_dataset_sources():
+    reply, rows = scoped_partnership()
+    item = _send(reply, rows)["opportunities"][0]
+    assert item["confidence"] == "HIGH"
+    assert item["facts"] == reply["opportunities"][0]["facts"]
+    assert all("E01" not in factor["evidence_ids"] for factor in item["scorecard"]["factors"])
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "same_origin",
+        "lookalike",
+        "lost_buyer",
+        "lost_supplier",
+        "unclicked",
+        "different_deal",
+        "unrelated_records",
+        "neighbor",
+        "denied",
+        "unverified",
+        "changed_id",
+        "other_party",
+    ],
+)
+def test_partnership_context_cannot_replace_dataset_proof(change):
+    reply, rows = scoped_partnership()
+    facts = reply["opportunities"][0]["facts"]
+    if change == "same_origin":
+        rows[1]["source_group"] = rows[0]["source_group"]
+    elif change == "lookalike":
+        rows[1].update(publisher="silverlake.net.example.com", source_group="example.com")
+    elif change == "lost_buyer":
+        facts.pop(1)
+    elif change == "lost_supplier":
+        facts.pop(2)
+    elif change == "unclicked":
+        rows[0]["interaction"] = ""
+    elif change == "changed_id":
+        reply["browser_observation"]["id"] = "E02"
+    else:
+        n, text = {
+            "different_deal": (2, rows[2]["passage"].replace("Silverlake", "Greenlab")),
+            "unrelated_records": (1, "Silverlake has access to Northwind's public city maps."),
+            "neighbor": (
+                2,
+                "Silverlake is our partner. Our Catalog API offers Northwind audio transcripts.",
+            ),
+            "denied": (0, "We have ended our data partnership with Silverlake."),
+            "unverified": (0, "We could enter our data partnership with Silverlake."),
+            "other_party": (
+                0,
+                "We are sharing an update about our data partnership with Goldstar.",
+            ),
+        }[change]
+        rows[n].update(passage=text, page_text=text)
+        facts[n]["claim"] = text
+        if n == 0:
+            reply["browser_observation"]["claim"] = text
+    with pytest.raises(judge.InvalidOutput):
+        _send(reply, rows)
+
+
+def test_partner_permission_condition_is_visible_without_adding_coverage():
+    reply, rows = scoped_partnership()
+    before = _send(reply, rows)["opportunities"][0]["scorecard"]
+    terms = "The Northwind Catalog API cannot be used for commercial purposes without our approval."
+    row = source("E04", terms, "http", "northwind.com")
+    row["url"] = rows[2]["url"]
+    after = _send(reply, [*rows, row])["opportunities"][0]["scorecard"]
+    assert after["score"] == before["score"]
+    assert after["factors"] == before["factors"]
+    assert any("approval" in s and "E04" in s for s in after["blockers"])
+    row["url"] = "https://unrelated.com/news"
+    assert _send(reply, [*rows, row])["opportunities"][0]["scorecard"] == before
+
+
+def test_buyer_context_cannot_ignore_a_ban_on_the_same_api():
+    reply, rows = scoped_partnership()
+    terms = "The Northwind Catalog API cannot be used for commercial purposes."
+    row = source("E04", terms, "http", "northwind.com")
+    row["url"] = rows[2]["url"]
+    result = _send(reply, [*rows, row])["opportunities"][0]
+    assert result["fit"] == "INVESTIGATE"
+    assert result["confidence"] == "MEDIUM"
