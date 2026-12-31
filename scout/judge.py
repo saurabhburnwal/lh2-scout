@@ -130,6 +130,29 @@ def packet_schema(evidence):
     }
     for name in ("Fact", "Abstention"):
         defs[name]["properties"]["evidence_ids"]["items"]["enum"] = list(ids)
+    # Keep field guidance independent of page text. A proposal and the evidence
+    # needed to authorize it are different statements with different checks.
+    defs["Fact"]["properties"]["claim"]["description"] = (
+        "Copy a short factual clause from one sentence in the cited passage. "
+        "Keep its original nouns, verbs, scope, negation and qualifications. "
+        "Use separate facts for separate sources."
+    )
+    opportunity = defs["Opportunity"]["properties"]
+    opportunity["rationale"]["description"] = (
+        "One conditional sentence under 300 characters. Name the concrete dataset "
+        "using at least two specific terms from its cited facts and say what behavior "
+        "it could evaluate. Use the word could. Put claims about access or permission "
+        "in cited facts and unresolved conditions in limitation."
+    )
+    opportunity["limitation"]["description"] = (
+        "State one specific uncertainty. For missing rights use the form "
+        "It is unknown whether ... with a single question of control or reuse. "
+        "Never introduce a new factual assertion here."
+    )
+    defs["Abstention"]["properties"]["reason"]["description"] = (
+        "One sentence describing the relevant activity observed in the browser passage. "
+        "Keep its wording close to the source and copy it exactly into browser_observation.claim."
+    )
     obs = defs["BrowserObservation"]["properties"]
     obs["id"]["enum"] = [i for i, r in ids.items() if r["method"] == "playwright"]
     obs["target"] = {
@@ -208,8 +231,14 @@ behavior, then ask about the missing outcome, retention period or reuse permissi
 Avoid slogans and collection details such as Playwright or the prompt in your analysis.
 A partnership question is not evidence of rights. In limitations and confidence
 reasons, label missing evidence as unknown rather than asserting an unobserved fact.
-Do not claim records exist because a capability exists. Keep fact claims close to a
-single supporting sentence. For browser_observation copy one fact claim exactly,
+Do not claim records exist because a capability exists. For every opportunity,
+put observations in facts. Write rationale as a single hypothesis in this form:
+[specific records from the cited workflow] could evaluate [specific model behavior].
+Use the actual nouns from the dataset and the evidence. Do not add a second claim,
+numbers, attribution, or licensing language to the rationale. Put the unresolved
+condition in limitation and a concrete question in follow_up. Do not copy brackets.
+Keep fact claims close to a single supporting sentence.
+For browser_observation copy one fact claim exactly,
 select its cited Playwright ID and give its zero-based opportunity index in your
 original array. When abstaining, target "abstention" and copy the reason exactly,
 including the specific browser observation. Write one brief factual sentence for

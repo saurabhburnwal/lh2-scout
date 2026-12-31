@@ -92,6 +92,33 @@ def test_a_exact_fields(mixed, evidence):
         assert actual["review_flags"] == []
 
 
+def test_generation_guides_distinguish_facts_hypotheses_and_unknown_rights(evidence):
+    fields = judge.packet_schema(evidence)["$defs"]
+    claim = fields["Fact"]["properties"]["claim"]["description"]
+    rationale = fields["Opportunity"]["properties"]["rationale"]["description"]
+    limitation = fields["Opportunity"]["properties"]["limitation"]["description"]
+    assert "one sentence" in claim and "qualifications" in claim
+    assert "could" in rationale and "dataset" in rationale and "permission" in rationale
+    assert "unknown whether" in limitation
+    assert all(row["passage"] not in claim + rationale + limitation for row in evidence)
+
+
+def test_grounded_conditional_rationale_preserves_unresolved_reuse(mixed, evidence):
+    item = mixed["opportunities"][1]
+    item["rationale"] = (
+        "Synthetic action and screen histories could evaluate whether an agent "
+        "reaches the expected screen after each action."
+    )
+    item["limitation"] = "It is unknown whether the company can license these histories."
+    result = _send(mixed, evidence)["opportunities"][0]
+    assert result["rationale"] == item["rationale"]
+    assert result["limitation"] == item["limitation"]
+    assert result["scorecard"]["factors"][0]["state"] == "unknown"
+    item["rationale"] += " The company can license these histories."
+    with pytest.raises(judge.InvalidOutput, match="rationale.rights"):
+        _send(mixed, evidence)
+
+
 def test_b_abstain():
     first, second = ABSTENTION_PASSAGES
     rows = [source("E11", first, "playwright"), source("E12", second)]
