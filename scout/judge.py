@@ -120,6 +120,10 @@ class WireDecision(Decision):
 
 def packet_schema(evidence):
     schema = _provider_schema(WireDecision.model_json_schema())
+    # Select the rendered observation before composing a claim. It must still
+    # match the exact claim and ID in the unmodified reply during validation.
+    props = schema["properties"]
+    schema["properties"] = {"browser_observation": props["browser_observation"], **props}
     defs = schema["$defs"]
     ids = {
         r["id"]: r
@@ -133,9 +137,14 @@ def packet_schema(evidence):
     # Keep field guidance independent of page text. A proposal and the evidence
     # needed to authorize it are different statements with different checks.
     defs["Fact"]["properties"]["claim"]["description"] = (
+        "For the first fact of the browser-backed dataset, copy browser_observation.claim exactly. "
         "Copy a short factual clause from one sentence in the cited passage. "
         "Keep its original nouns, verbs, scope, negation and qualifications. "
         "Use separate facts for separate sources."
+    )
+    defs["Fact"]["properties"]["evidence_ids"]["description"] = (
+        "For the browser fact use [browser_observation.id]. For each other fact "
+        "use its own directly supporting evidence ID."
     )
     opportunity = defs["Opportunity"]["properties"]
     opportunity["rationale"]["description"] = (
@@ -145,15 +154,18 @@ def packet_schema(evidence):
         "in cited facts and unresolved conditions in limitation."
     )
     opportunity["limitation"]["description"] = (
-        "State one specific uncertainty. For missing rights use the form "
-        "It is unknown whether ... with a single question of control or reuse. "
-        "Never introduce a new factual assertion here."
+        "State one specific uncertainty about these records. If it is unknown whether "
+        "reuse is allowed, say that external reuse remains unverified. Avoid compound "
+        "statements. Never introduce a new factual assertion here."
     )
     defs["Abstention"]["properties"]["reason"]["description"] = (
-        "One sentence describing the relevant activity observed in the browser passage. "
-        "Keep its wording close to the source and copy it exactly into browser_observation.claim."
+        "Copy browser_observation.claim exactly, including punctuation. Cite its ID."
     )
     obs = defs["BrowserObservation"]["properties"]
+    obs["claim"]["description"] = (
+        "One exact, self-contained factual sentence from the selected browser passage. "
+        "Repeat this text verbatim as a cited fact or as the abstention reason."
+    )
     obs["id"]["enum"] = [i for i, r in ids.items() if r["method"] == "playwright"]
     obs["target"] = {
         "anyOf": [
@@ -238,11 +250,13 @@ Use the actual nouns from the dataset and the evidence. Do not add a second clai
 numbers, attribution, or licensing language to the rationale. Put the unresolved
 condition in limitation and a concrete question in follow_up. Do not copy brackets.
 Keep fact claims close to a single supporting sentence.
-For browser_observation copy one fact claim exactly,
-select its cited Playwright ID and give its zero-based opportunity index in your
-original array. When abstaining, target "abstention" and copy the reason exactly,
-including the specific browser observation. Write one brief factual sentence for
-both fields, with identical capitalization and punctuation. Put the open question
+Start by selecting one relevant Playwright observation. If returning opportunities,
+put the dataset it directly supports FIRST and set browser_observation.target to 0.
+The first fact of that dataset MUST repeat browser_observation.claim character for
+character, and its evidence_ids MUST include browser_observation.id. An observation
+outside the facts array does not count. Never attach an unrelated fact.
+When abstaining, target "abstention". Repeat that same observed sentence verbatim
+as abstention.reason and its ID in abstention.evidence_ids. Put the open question
 only in follow_up. Use null abstention if and only if opportunities is nonempty.
 """
 

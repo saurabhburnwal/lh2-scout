@@ -103,6 +103,18 @@ def test_generation_guides_distinguish_facts_hypotheses_and_unknown_rights(evide
     assert all(row["passage"] not in claim + rationale + limitation for row in evidence)
 
 
+def test_browser_observation_precedes_and_anchors_fact_generation(evidence):
+    schema = judge.packet_schema(evidence)
+    assert next(iter(schema["properties"])) == "browser_observation"
+    defs = schema["$defs"]
+    observation = defs["BrowserObservation"]["properties"]
+    assert "exact" in observation["claim"]["description"]
+    assert "browser_observation" in defs["Fact"]["properties"]["claim"]["description"]
+    assert "browser_observation" in defs["Abstention"]["properties"]["reason"]["description"]
+    assert "browser_observation.id" in defs["Fact"]["properties"]["evidence_ids"]["description"]
+    assert not any(row["passage"] in json.dumps(schema) for row in evidence)
+
+
 def test_grounded_conditional_rationale_preserves_unresolved_reuse(mixed, evidence):
     item = mixed["opportunities"][1]
     item["rationale"] = (
