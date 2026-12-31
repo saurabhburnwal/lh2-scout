@@ -216,6 +216,27 @@ def test_c06_unsupported_claims(claim, issue, mixed, evidence):
         _send(mixed, evidence)
 
 
+def test_numbered_heading_in_verbatim_browser_observation():
+    passage = "4. Ticket metrics: Agents review response times over 30 days."
+    row = source("E01", passage, "playwright")
+    judge._check_claim(passage, [row], "browser_observation.claim")
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "5. Ticket metrics: Agents review response times over 30 days.",
+        "4. Ticket metrics: Agents review response times over 90 days.",
+        "Ticket metrics: 4 agents review response times over 30 days.",
+        "Ticket metrics: Agents review 100 response times over 30 days.",
+    ],
+)
+def test_numbered_heading_cannot_supply_or_change_metrics(claim):
+    passage = "4. Ticket metrics: Agents review response times over 30 days. There are 100 users."
+    with pytest.raises(judge.InvalidOutput, match=r"claim\.number"):
+        judge._check_claim(claim, [source("E01", passage)], "claim")
+
+
 @pytest.mark.parametrize(
     "bad",
     [

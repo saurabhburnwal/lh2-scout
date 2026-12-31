@@ -436,6 +436,7 @@ def _terms(text: str) -> set[str]:
 _NUMBER = re.compile(
     r"(?<!\w)\d+(?:[.,]\d+)*(?:%|[- ]?(?:day|hour|week|month|year)s?)?", re.IGNORECASE
 )
+_LIST_MARKER = re.compile(r"^[0-9]{1,3}\. (?=[A-Za-z][^.!?;:]{0,64}: \S)")
 _INDEFINITE = re.compile(
     r"\b(indefinite(?:ly)?|permanent(?:ly)?|forever|without expiry)\b", re.IGNORECASE
 )
@@ -569,6 +570,13 @@ def _check_claim(text: str, rows: list[dict], path: str):
         best = _matching_sentence(candidates, terms)
         if not best:
             raise InvalidOutput(f"{path}.scope")
+        # The sentence splitter separates "4. Ticket metrics: ..." at the ordinal.
+        # Reattach it only for a verbatim, single-item citation. An ordinal must
+        # never support a number used elsewhere in a paraphrase.
+        marker = _LIST_MARKER.match(passage)
+        if marker and passage == _spaces(text) and best == passage[marker.end() :]:
+            best = passage
+            candidates = [best]
         shared = terms & _support_terms(best)
         if (_RIGHTS.search(text) or _PERMISSION.search(text)) and (
             not _RIGHTS.search(best) or not _support_terms(text) <= _support_terms(best)
