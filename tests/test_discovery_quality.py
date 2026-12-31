@@ -234,3 +234,67 @@ def test_documentation_beats_a_link_into_account_settings(sites):  # noqa: F811
     assert HOME + "settings/import-export" not in sites.visits
     assert result["status"] == "ELIGIBLE"
     assert result["evidence"][0]["passage"] == FIELDS
+
+
+@pytest.mark.parametrize(
+    "entry,label",
+    [
+        ("https://docs.juniper-testworks.com/", "Docs"),
+        (HOME + "service/analytics/", "Analytics for support workflows"),
+    ],
+)
+def test_recollection_tries_official_links_when_search_is_crowded(sites, entry, label):  # noqa: F811
+    docs = "https://developer.juniper-testworks.com/"
+    leads = [f"{docs}api/exports/{n}" for n in range(6)]
+    sites.leads = leads
+    for link in leads:
+        sites.docs[link] = TITLE + f"<p>{FIELDS}</p>"
+    sites.docs[HOME] = (
+        TITLE + f'<main><p>{OWNERSHIP}</p><a href="{entry}">{label}</a>'
+        '<a href="https://docs.example.org/">Export fields</a></main>'
+    )
+    sites.docs[entry] = TITLE + f'<a href="{entry}guide">Show session history</a>'
+    sites.docs[entry + "guide"] = TITLE + f"<main>{REVEAL}</main>"
+    assert discover("Juniper Testworks", HOME)["status"] == "COLLECTION_INCOMPLETE"
+    sites.leads = list(reversed(leads))
+    sites.queries.clear()
+    sites.visits.clear()
+    result = discover("Juniper Testworks", HOME, retry=1)
+    assert result["status"] == "ELIGIBLE"
+    assert sites.visits[:3] == [HOME, entry, entry + "guide"]
+    assert result["browser_visits"] == 2 and result["visits"] <= 8 and result["searches"] <= 4
+    first = result["evidence"][0]
+    assert first["method"] == "playwright" and first["url"] == entry + "guide"
+    assert first["passage"] == REVEAL and first["interaction"] == "Clicked “Show session history”"
+
+
+def test_raw_reference_stays_available_over_http_without_spending_a_browser_visit(sites):  # noqa: F811
+    docs = "https://docs.juniper-testworks.com/"
+    raw = docs + "api/export-fields/index.md"
+    sites.leads = [raw, docs]
+    sites.docs[HOME] = TITLE + f"<main>{OWNERSHIP}</main>"
+    sites.docs[raw] = TITLE + f"<main>{FIELDS}</main>"
+    sites.docs[docs] = TITLE + '<a href="/sessions">Session history</a>'
+    sites.docs[docs + "sessions"] = TITLE + f"<main>{REVEAL}</main>"
+    result = discover("Juniper Testworks", HOME)
+    assert result["status"] == "ELIGIBLE"
+    assert sites.visits[:3] == [HOME, docs, docs + "sessions"]
+    assert any(row["url"] == raw and row["method"] == "http" for row in result["evidence"])
+
+
+def test_inert_disclosures_leave_a_click_for_an_article_on_the_same_host(sites):  # noqa: F811
+    buttons = "".join(
+        f'<button aria-expanded="false">Show session history {i}</button>' for i in range(3)
+    )
+    sites.docs[HOME] = (
+        TITLE + f"<main><p>{FIELDS}</p>{buttons}"
+        '<a href="https://support.juniper-testworks.com/guides/history">Workflow guide</a>'
+        '<a href="/guides/history">Workflow guide</a></main>'
+    )
+    sites.docs["https://support.juniper-testworks.com/guides/history"] = TITLE
+    sites.docs[HOME + "guides/history"] = TITLE + f"<main>{REVEAL}</main>"
+    result = discover("Juniper Testworks", HOME)
+    assert result["status"] == "ELIGIBLE"
+    assert result["browser_visits"] == 2
+    assert result["evidence"][0]["passage"] == REVEAL
+    assert result["evidence"][0]["url"] == HOME + "guides/history"

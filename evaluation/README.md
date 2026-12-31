@@ -31,6 +31,19 @@ With search and inference disabled, the local production collector found a new, 
 
 In an additional HTTP-only check, manually supplied publisher pairs produced two source groups for Linear and PostHog with Airbyte, and GitLab with Sentry. Scout rejected the TechCrunch candidate for OpenAI because of a press-release reference. Shutterstock’s homepage returned HTTP 403. These checks exercise candidate filtering and packing. Search still has to find the pages, and a reviewer must verify whether they corroborate the same claim.
 
+### Recollection with live search on 31 December 2026
+
+On a separate development check, the first recollection attempt for GitLab and Zendesk returned independent sources but no new browser passage. A redirected search result could use both browser visits. Multiple controls on the same page could also consume all three clicks without changing its text.
+
+Scout now keeps raw reference files in the HTTP queue, gives directly linked official guides a turn when search hits dominate the retry queue, and tries a same-host article after two controls fail to change the page. In the live retest with search enabled, each company used three searches, eight visits and two browser documents.
+
+| Company | New passage reached by clicking | Retained passages | Publisher groups |
+| --- | --- | ---: | ---: |
+| GitLab | [API documentation](https://docs.gitlab.com/api/) | 8 | 2 |
+| Zendesk | [Promptable analytics](https://www.zendesk.com/in/blog/product-news/promptable-analytics/) | 8 | 3 |
+
+These sites informed the changes. This check covers retrieval only. No model request, database update or Sheet write was part of the measurement. Each claim still needs its own supporting citation.
+
 ### Capture and replay
 
 Run from the repository root with the development dependencies installed. Only `capture` contacts websites. It uses Scout’s public HTTP reader and blocks redirects outside each publisher. It writes a new local snapshot containing normalized text. Keep the snapshot private. A later capture can differ as pages change.

@@ -340,6 +340,35 @@ def _official_plan(home: Page, root: str, product, leads):
     return [home.url, *ranked], ranked
 
 
+def _browser_targets(plan: list[str], home: Page, retry: int) -> list[str]:
+    # Keep raw reference files in the HTTP queue. They have no clickable article.
+    pages = [
+        u
+        for u in plan
+        if not urlsplit(u).path.lower().endswith((".md", ".mdx", ".json", ".pdf", ".txt"))
+    ]
+    if not retry or len(pages) < 2:
+        return pages[:2]
+    # Reordered search hits and redirect aliases can consume both visits on
+    # every retry. Give a previously crowded-out first-party guide a turn.
+    stride = 2 if len(pages) > 4 else 1
+    offset = (retry * stride) % len(pages)
+    rotated = pages[offset:] + pages[:offset]
+    if stride == 2:
+        guides = [
+            u
+            for u in pages[2:]
+            if u in home.link_scores
+            and not policy(u)
+            and max(home.link_scores[u], _priority(u)) >= 5
+        ]
+        if 1 <= retry <= len(guides):
+            guide = guides[retry - 1]
+            rotated.remove(guide)
+            rotated.insert(0, guide)
+    return rotated[:2]
+
+
 def _follow_up_searches(company, root, passages, budget):
     """Use controlled record names, never arbitrary page copy, as search operands."""
     topic = signals.subject(passages)
@@ -439,15 +468,9 @@ def discover(company: str, website: str = "", country: str = "", *, retry=0) -> 
         )
     )
     plan, ranked = _official_plan(home, root, product, leads)
-    if retry and len(plan) > 1:
-        # With many leads, spend each two-document window on fresh candidates.
-        # For short lists overlap by one, so redirects cannot starve the next guide.
-        stride = 2 if len(plan) > 4 else 1
-        offset = (retry * stride) % len(plan)
-        plan = plan[offset:] + plan[:offset]
     stage = "browser"
     pages = []
-    for target in plan[:2]:
+    for target in _browser_targets(plan, home, retry):
         if budget.browser_visits >= 2 or budget.visits >= 8 or budget.remaining() < 2:
             budget.failures.append("Browser budget exhausted")
             break

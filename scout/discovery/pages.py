@@ -267,6 +267,7 @@ def _verified(page, loaded):
 def _interact(page, loaded, publisher, budget, qualifies):
     tried = set()
     seen = []
+    inert = 0
     for _ in range(3):
         if budget.remaining() < 2:
             raise Blocked("Browser budget exhausted")
@@ -288,7 +289,21 @@ def _interact(page, loaded, publisher, budget, qualifies):
             if not tried:
                 budget.failures.append("Missing controls")
             break
-        _, el, label = choices[0]
+        choice = choices[0]
+        if inert == 2 and budget.browser_visits < 2 and budget.visits < 8:
+            # Two inert disclosures can indicate a script-dependent article.
+            # Use the last click for a public, same-host article when possible.
+            for candidate in choices:
+                control = candidate[1]
+                if (
+                    control["content"]
+                    and not control["navigation"]
+                    and not control["tab"]
+                    and urlsplit(control["href"]).hostname == urlsplit(page.url).hostname
+                ):
+                    choice = candidate
+                    break
+        _, el, label = choice
         tried.add((label, el["href"]))
         try:
             handle = page.evaluate_handle(
@@ -318,6 +333,8 @@ def _interact(page, loaded, publisher, budget, qualifies):
                 candidate.before = " ".join(seen)
                 if qualifies(candidate):
                     return candidate
+            if not changed and not el["href"]:
+                inert += 1
             budget.failures.append("Rejected content" if changed else "No new text")
         except BrowserTimeout:
             budget.failures.append("Browser timeout")
