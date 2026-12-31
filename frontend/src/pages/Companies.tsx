@@ -11,7 +11,7 @@ import {
   SearchX,
   X,
 } from 'lucide-react'
-import { headings, type useCompanies } from '../components/companies/useCompanies'
+import { headings, sortOptions, type useCompanies } from '../components/companies/useCompanies'
 import { Button } from '../components/ui/Controls'
 import { Confidence, Fit } from '../components/ui/Decision'
 import { formatTime, initials, label, plural } from '../lib/format'
@@ -171,6 +171,14 @@ export function Companies({ controls: c, total, selected, open, sheet, sheetRows
               : plural(c.stats.opportunities, 'opportunity', 'opportunities')}
             {sheetRows != null && <span> · {plural(sheetRows, 'Sheet row')}</span>}
           </span>
+          {(c.order.key !== 'Best fit' || !c.order.asc) && (
+            <button
+              className="hidden text-[13px] font-medium text-accent hover:underline min-[981px]:inline-flex"
+              onClick={() => c.sort('Best fit')}
+            >
+              Restore best fit
+            </button>
+          )}
         </div>
         <div className="inputs">
           <label className="relative flex min-w-0 flex-1 items-center">
@@ -241,9 +249,9 @@ export function Companies({ controls: c, total, selected, open, sheet, sheetRows
           <select
             aria-label="Sort companies"
             value={c.order.key}
-            onChange={(e) => c.sort(headings[e.target.selectedIndex]!)}
+            onChange={(e) => c.sort(sortOptions[e.target.selectedIndex]!)}
           >
-            {headings.map((title) => (
+            {sortOptions.map((title) => (
               <option key={title}>{title}</option>
             ))}
           </select>

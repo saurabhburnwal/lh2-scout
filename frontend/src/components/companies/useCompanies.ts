@@ -19,6 +19,8 @@ export const headings = [
   'Updated',
 ] as const
 export type Heading = (typeof headings)[number]
+export const sortOptions = ['Best fit', ...headings] as const
+type SortKey = (typeof sortOptions)[number]
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 function compare(a: Company, b: Company, key: Heading) {
@@ -45,9 +47,9 @@ export function useCompanies(data: Company[]) {
   const [fit, setFit] = useState<Filter>('All')
   const [confidence, setConfidence] = useState('')
   const [issue, setIssue] = useState('')
-  const [order, setOrder] = useState<{ key: Heading; asc: boolean }>({
-    key: 'Opportunities',
-    asc: false,
+  const [order, setOrder] = useState<{ key: SortKey; asc: boolean }>({
+    key: 'Best fit',
+    asc: true,
   })
   const stats = useMemo(
     () => ({
@@ -74,15 +76,19 @@ export function useCompanies(data: Company[]) {
       )
       .sort((a, b) => {
         // Keep companies with no decision below the ranked categories in both directions.
-        if (order.key === 'Fit' || order.key === 'Confidence') {
+        if (order.key === 'Best fit' || order.key === 'Fit' || order.key === 'Confidence') {
           const gap = Number(!a.primary.fit) - Number(!b.primary.fit)
           if (gap) return gap
         }
-        return compare(a, b, order.key) * (order.asc ? 1 : -1)
+        const difference =
+          order.key === 'Best fit'
+            ? compare(a, b, 'Fit') || compare(a, b, 'Confidence') || compare(b, a, 'Opportunities')
+            : compare(a, b, order.key)
+        return difference * (order.asc ? 1 : -1)
       })
   }, [data, order, query, fit, confidence, issue])
 
-  function sort(key: Heading) {
+  function sort(key: SortKey) {
     setOrder((prev) => ({
       key,
       asc: prev.key === key ? !prev.asc : !['Updated', 'Opportunities'].includes(key),

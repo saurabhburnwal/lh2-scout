@@ -516,3 +516,31 @@ def test_retry_scheduled_status_get_then_stop(page, served, records):
     expect(button(page, "Run now")).to_be_enabled()
     page.clock.run_for(20000)
     assert polls == ["GET", "GET"]
+
+
+def test_strongest_primary_recommendation_precedes_raw_volume(page, served, records):
+    # Fictional companies. A single high-confidence recommendation outranks
+    # multiple weaker options. A high-confidence negative stays below both.
+    high, negative, medium = records
+    high["opportunity_count"] = 1
+    negative["primary"].update(fit="DEPRIORITIZE", confidence="HIGH")
+    medium["primary"].update(fit="PRIORITIZE", confidence="MEDIUM")
+    page.route(
+        served + "/companies",
+        lambda route: route.fulfill(json=workspace([negative, medium, high])),
+    )
+    page.goto(served)
+    results = page.locator('a[href*="?company="]:visible')
+    ranked = [item["company"] for item in (high, medium, negative)]
+    expect(results).to_have_text(ranked)
+    button(page, "Sort by Opportunities").click()
+    expect(results.last).to_have_text(high["company"])
+    button(page, "Restore best fit").click()
+    expect(results).to_have_text(ranked)
+    button(page, "Sort by Company").click()
+    page.set_viewport_size({"width": 390, "height": 820})
+    order = page.get_by_role("combobox", name="Sort companies")
+    order.select_option(label="Best fit")
+    expect(results).to_have_text(ranked)
+    button(page, "Reverse order").click()
+    expect(results).to_have_text(ranked[::-1])
